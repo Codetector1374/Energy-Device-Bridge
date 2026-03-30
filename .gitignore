@@ -3,26 +3,65 @@ __pycache__/
 *.py[cod]
 *.pyd
 *.so
+*$py.class
+*.egg-info/
+*.egg
+*.whl
+build/
+dist/
+site/
+pip-wheel-metadata/
 
 # Virtual environments
 .venv/
 venv/
 env/
+.env
+.env.*
+.python-version
 
 # Testing and coverage
 .pytest_cache/
+.hypothesis/
+.tox/
+.nox/
 .coverage
 .coverage.*
 coverage.xml
 htmlcov/
+nosetests.xml
+test-results/
+junit*.xml
 
 # Type check / lint caches
 .mypy_cache/
 .ruff_cache/
 .pyre/
+.dmypy.json
 
 # IDE and OS files
 .idea/
 .vscode/
 Thumbs.db
 .DS_Store
+Desktop.ini
+
+# Logs and runtime files
+*.log
+logs/
+*.pid
+*.out
+*.err
+
+# Home Assistant local runtime/config artifacts
+.storage/
+home-assistant.log*
+OZW_Log.txt
+*.db-shm
+*.db-wal
+
+# Notebook/runtime artifacts
+.ipynb_checkpoints/
+
+# Cursor local-only settings/rules
+.cursor/rules/
