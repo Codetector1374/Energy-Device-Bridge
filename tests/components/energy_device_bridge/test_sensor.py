@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 from homeassistant.const import (
     STATE_UNAVAILABLE,
@@ -13,7 +14,6 @@ from homeassistant.const import (
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers import issue_registry as ir
-from homeassistant.util import dt as dt_util
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
@@ -32,8 +32,7 @@ from custom_components.energy_device_bridge.const import (
     ATTR_VALUE_KWH,
     CONF_CONSUMER_NAME,
     CONF_CONSUMER_UUID,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING,
+    CONF_MAX_POWER_W,
     CONF_NOTIFY_ON_LOWER_NON_ZERO,
     CONF_SOURCE_ENERGY_ENTITY_ID,
     CONF_SOURCE_POWER_ENTITY_ID,
@@ -43,6 +42,7 @@ from custom_components.energy_device_bridge.const import (
     DOMAIN,
     ISSUE_ENERGY_STATE_CLASS_INVALID,
     ISSUE_ENERGY_UNIT_UNSUPPORTED,
+    ISSUE_SOURCE_ANOMALY,
     ISSUE_SOURCE_ENTITY_MISSING,
     SERVICE_ADOPT_CURRENT_SOURCE_AS_BASELINE,
     SERVICE_RESET_TRACKER,
@@ -50,7 +50,6 @@ from custom_components.energy_device_bridge.const import (
     ZERO_DROP_POLICY_ACCEPT_ZERO_AS_NEW_CYCLE,
     ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO,
 )
-from custom_components.energy_device_bridge.models import EnergyTrackerState
 
 pytestmark = pytest.mark.asyncio
 
@@ -275,7 +274,7 @@ async def test_ignores_unknown_unavailable_and_nonnumeric(hass: HomeAssistant) -
     await hass.async_block_till_done()
     assert _state_float(hass, energy_entity_id) == 1.0
 
-    for value in (STATE_UNKNOWN, STATE_UNAVAILABLE, "none", "abc"):
+    for value in (STATE_UNKNOWN, STATE_UNAVAILABLE, "none", "abc", "NaN", "inf", "-inf", -1):
         hass.states.async_set(
             "sensor.src_energy",
             value,
@@ -284,17 +283,15 @@ async def test_ignores_unknown_unavailable_and_nonnumeric(hass: HomeAssistant) -
         await hass.async_block_till_done()
         energy_state = hass.states.get(energy_entity_id)
         assert energy_state is not None
-        if value == STATE_UNAVAILABLE:
-            assert energy_state.state == STATE_UNAVAILABLE
-        else:
-            assert float(energy_state.state) == 1.0
+        assert float(energy_state.state) == 1.0
+        assert energy_state.attributes[ATTR_LAST_SOURCE_ENERGY_VALUE_KWH] == 11
 
-    # Missing source entity should also set unavailable without reducing total.
+    # Missing sources raise a repair but keep the virtual counter readable.
     hass.states.async_remove("sensor.src_energy")
     await hass.async_block_till_done()
     missing_state = hass.states.get(energy_entity_id)
     assert missing_state is not None
-    assert missing_state.state == STATE_UNAVAILABLE
+    assert float(missing_state.state) == 1.0
 
     hass.states.async_set(
         "sensor.src_energy", 12, {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
@@ -341,15 +338,7 @@ async def test_energy_sensor_statistics_metadata_and_monotonicity(
     assert energy_state.attributes["unit_of_measurement"] == UnitOfEnergy.KILO_WATT_HOUR
 
     readings = [11, 12, 1.0, 1.1, 0.1, 0.2, 0.19, 0.3]
-    expected = []
-    last = 10.0
-    total = 0.0
-    for value in readings:
-        delta = value - last
-        if delta > 0:
-            total += delta
-        last = value
-        expected.append(total)
+    expected = [1, 2, 2, 2.1, 2.1, 2.2, 2.2, 2.3]
 
     for value, total_value in zip(readings, expected, strict=True):
         hass.states.async_set(
@@ -433,108 +422,84 @@ async def test_setup_without_power_source_only_creates_energy_sensor(
     assert energy_entity_id is not None
 
 
-async def test_energy_sensor_unavailable_while_initial_history_import_pending(
-    hass: HomeAssistant,
-) -> None:
-    """Creation-time import pending keeps bridge sensor unavailable."""
-    hass.states.async_set(
-        "sensor.src_energy",
-        10,
-        {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR},
-    )
-    entry = MockConfigEntry(
-        domain=DOMAIN,
-        data={
-            CONF_CONSUMER_UUID: "consumer-pending-import",
-            CONF_CONSUMER_NAME: "Pending Import",
-            CONF_SOURCE_POWER_ENTITY_ID: None,
-            CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.src_energy",
-        },
-        options={
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE: True,
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING: True,
-            CONF_ZERO_DROP_POLICY: DEFAULT_ZERO_DROP_POLICY,
-            CONF_NOTIFY_ON_LOWER_NON_ZERO: DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
-        },
-    )
-    entry.add_to_hass(hass)
-    with patch(
-        "custom_components.energy_device_bridge.async_schedule_copy_on_create",
-        new=AsyncMock(),
-    ):
-        assert await hass.config_entries.async_setup(entry.entry_id)
-    await hass.async_block_till_done()
-
-    entity_registry = er.async_get(hass)
-    energy_entity_id = entity_registry.async_get_entity_id(
-        "sensor", DOMAIN, "consumer-pending-import_energy"
-    )
-    assert energy_entity_id is not None
-    energy_state = hass.states.get(energy_entity_id)
-    assert energy_state is not None
-    assert energy_state.state == STATE_UNAVAILABLE
-
-
-async def test_energy_sensor_blocks_live_updates_when_persisted_import_in_progress(
-    hass: HomeAssistant,
-) -> None:
-    """Persisted import-in-progress state blocks startup and live tracking."""
+async def test_detach_then_reassign_same_plug(hass: HomeAssistant) -> None:
+    """Do not bill consumption while a plug was assigned elsewhere."""
     entry = await _setup_entry(hass)
-    _, energy_entity_id = _entity_ids(hass)
-
-    in_progress_tracker = EnergyTrackerState(
-        virtual_total_kwh=4.5,
-        history_import_in_progress=True,
+    power, energy = _entity_ids(hass)
+    assigned = dict(entry.data)
+    unit = {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
+    hass.states.async_set("sensor.src_energy", 12, unit)
+    await hass.async_block_till_done()
+    hass.config_entries.async_update_entry(
+        entry,
+        data={
+            **assigned,
+            CONF_SOURCE_POWER_ENTITY_ID: None,
+            CONF_SOURCE_ENERGY_ENTITY_ID: None,
+        },
     )
-    await entry.runtime_data.store.async_save(in_progress_tracker)
-
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-
-    energy_state = hass.states.get(energy_entity_id)
-    assert energy_state is not None
-    assert energy_state.state == STATE_UNAVAILABLE
-    energy_sensor = entry.runtime_data.energy_sensor
-    assert energy_sensor is not None
-    assert energy_sensor._tracker.history_import_in_progress is True
-
-    hass.states.async_set(
-        "sensor.src_energy",
-        11,
-        {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR},
-    )
+    assert hass.states.get(power).state == STATE_UNAVAILABLE
+    assert hass.states.get(energy).attributes[ATTR_LAST_SOURCE_ENTITY_ID] is None
+    hass.states.async_set("sensor.src_energy", 99, unit)
     await hass.async_block_till_done()
-    blocked_state = hass.states.get(energy_entity_id)
-    assert blocked_state is not None
-    assert blocked_state.state == STATE_UNAVAILABLE
-    assert energy_sensor._tracker.virtual_total_kwh == pytest.approx(4.5, abs=1e-6)
+    assert _state_float(hass, energy) == 2
 
-    final_tracker = EnergyTrackerState(
-        virtual_total_kwh=7.0,
-        history_import_in_progress=False,
-        history_import_has_run=True,
-        last_source_entity_id="sensor.src_energy",
-        last_source_energy_value_kwh=11.0,
-        last_valid_source_sample_ts=dt_util.utcnow().isoformat(),
-        current_normalized_source_unit=UnitOfEnergy.KILO_WATT_HOUR,
-    )
-    await energy_sensor.async_apply_import_tracker_state(final_tracker)
+    hass.config_entries.async_update_entry(entry, data=assigned)
+    assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
-
-    unblocked_state = hass.states.get(energy_entity_id)
-    assert unblocked_state is not None
-    assert unblocked_state.state != STATE_UNAVAILABLE
-    assert float(unblocked_state.state) == pytest.approx(7.0, abs=1e-6)
-
-    hass.states.async_set(
-        "sensor.src_energy",
-        11.25,
-        {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR},
-    )
+    assert _entity_ids(hass) == (power, energy)
+    assert _state_float(hass, power) == 0.1
+    assert _state_float(hass, energy) == 2
+    hass.states.async_set("sensor.src_energy", 100, unit)
     await hass.async_block_till_done()
-    post_import_state = hass.states.get(energy_entity_id)
-    assert post_import_state is not None
-    assert float(post_import_state.state) == pytest.approx(7.25, abs=1e-6)
+    assert _state_float(hass, energy) == 3
+
+
+@pytest.mark.parametrize("drop", [0, 3.5])
+async def test_rebound_after_reload(hass: HomeAssistant, drop: float) -> None:
+    """A transient low reading must not inflate the next real increment."""
+    entry = await _setup_entry(hass)
+    _, energy = _entity_ids(hass)
+    issues = ir.async_get(hass)
+    issue_id = f"consumer-1_{ISSUE_SOURCE_ANOMALY}"
+    unit = {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
+    hass.states.async_set("sensor.src_energy", drop, unit)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, issue_id) is not None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert issues.async_get_issue(DOMAIN, issue_id) is not None
+    hass.states.async_set("sensor.src_energy", 10.2, unit)
+    await hass.async_block_till_done()
+    assert _state_float(hass, energy) == 0.2
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
+
+
+async def test_power_limit_uses_last_accepted_time(hass: HomeAssistant) -> None:
+    """Reject a spike, then accept real consumption over the whole outage."""
+    await _setup_entry(hass, options={CONF_MAX_POWER_W: 1000})
+    _, energy = _entity_ids(hass)
+    issues = ir.async_get(hass)
+    issue_id = f"consumer-1_{ISSUE_SOURCE_ANOMALY}"
+    unit = {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
+    start = datetime.fromisoformat(
+        hass.states.get(energy).attributes[ATTR_LAST_VALID_SOURCE_SAMPLE_TS]
+    )
+    with patch("custom_components.energy_device_bridge.sensor.dt_util.utcnow") as now:
+        now.return_value = start + timedelta(minutes=30)
+        hass.states.async_set("sensor.src_energy", 1000, unit)
+        await hass.async_block_till_done()
+        assert _state_float(hass, energy) == 0
+        assert issues.async_get_issue(DOMAIN, issue_id) is not None
+        hass.states.async_set("sensor.src_energy", STATE_UNAVAILABLE, unit)
+        await hass.async_block_till_done()
+        now.return_value = start + timedelta(hours=2)
+        hass.states.async_set("sensor.src_energy", 12, unit)
+        await hass.async_block_till_done()
+    assert _state_float(hass, energy) == 2
+    assert issues.async_get_issue(DOMAIN, issue_id) is None
 
 
 async def test_adopt_current_source_as_baseline_does_not_change_virtual_total(
@@ -716,7 +681,7 @@ async def test_runtime_repairs_created_and_dismissed(hass: HomeAssistant) -> Non
 
 
 async def test_zero_drop_policy_accept_zero_as_new_cycle(hass: HomeAssistant) -> None:
-    """When configured, zero drop becomes baseline immediately."""
+    """Count from zero only after a second sample confirms the new cycle."""
     await _setup_entry(
         hass,
         options={
@@ -739,7 +704,7 @@ async def test_zero_drop_policy_accept_zero_as_new_cycle(hass: HomeAssistant) ->
     state = hass.states.get(energy_entity_id)
     assert state is not None
     assert float(state.state) == 2.0
-    assert float(state.attributes[ATTR_LAST_SOURCE_ENERGY_VALUE_KWH]) == 0.0
+    assert float(state.attributes[ATTR_LAST_SOURCE_ENERGY_VALUE_KWH]) == 12.0
 
     hass.states.async_set(
         "sensor.src_energy", 0.7, {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
@@ -834,6 +799,13 @@ async def test_lower_non_zero_adopts_baseline_and_optional_notification(
             {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR},
         )
         await hass.async_block_till_done()
+        notify_mock.assert_not_called()
+        hass.states.async_set(
+            "sensor.src_energy",
+            3.7,
+            {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR},
+        )
+        await hass.async_block_till_done()
         assert notify_mock.call_count == 1
         assert notify_mock.call_args.kwargs["notification_id"] == (
             f"{DOMAIN}_{entry.entry_id}_lower_non_zero"
@@ -841,8 +813,8 @@ async def test_lower_non_zero_adopts_baseline_and_optional_notification(
 
     state = hass.states.get(energy_entity_id)
     assert state is not None
-    assert float(state.state) == 10.0
-    assert float(state.attributes[ATTR_LAST_SOURCE_ENERGY_VALUE_KWH]) == 3.5
+    assert float(state.state) == 10.2
+    assert float(state.attributes[ATTR_LAST_SOURCE_ENERGY_VALUE_KWH]) == 3.7
     assert int(state.attributes[ATTR_LOWER_VALUE_COUNT]) >= 1
     assert (
         issue_registry.async_get_issue(

@@ -17,30 +17,41 @@ on:
         type: string
 
 permissions:
-  contents: write
-  issues: write
-  pull-requests: write
+  contents: read
 
 concurrency:
   group: release-manual
   cancel-in-progress: false
 
 jobs:
-  prepare:
-    if: ${{ inputs.mode == 'prepare' }}
+  validate:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-
-      - name: Validate release version
+      - name: Validate branch and release version
+        env:
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          if ! [[ "${{ inputs.release_version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ "$GITHUB_REF" != refs/heads/main ]]; then
+            echo "Run this workflow from main."
+            exit 1
+          fi
+          if ! [[ "$RELEASE_VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "release_version must be plain SemVer (for example: 1.2.3)"
             exit 1
           fi
+
+  prepare:
+    needs: validate
+    if: ${{ inputs.mode == 'prepare' }}
+    permissions:
+      contents: write
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
 
       - name: Prepare release branch, changelog, and PR
         env:
@@ -133,21 +144,21 @@ jobs:
               --body "Manual release preparation for ${RELEASE_VERSION}. This PR updates manifest version and CHANGELOG from commits since the previous release tag."
           fi
 
-  publish:
+  tests:
+    needs: validate
     if: ${{ inputs.mode == 'publish' }}
+    uses: ./.github/workflows/validate.yml
+
+  publish:
+    needs: tests
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
-
-      - name: Validate release version
-        run: |
-          if ! [[ "${{ inputs.release_version }}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "release_version must be plain SemVer (for example: 1.2.3)"
-            exit 1
-          fi
 
       - name: Verify manifest version matches release version
         env:
@@ -236,6 +247,6 @@ jobs:
           PY
 
           gh release create "${RELEASE_VERSION}" \
-            --target main \
+            --target "$GITHUB_SHA" \
             --title "${RELEASE_VERSION}" \
             --notes-file release-notes.md

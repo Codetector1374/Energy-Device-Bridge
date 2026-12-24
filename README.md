@@ -1,119 +1,59 @@
 # Energy Device Bridge
 
-[![HACS](https://img.shields.io/badge/HACS-Default-41BDF5?style=flat-square&logo=homeassistant&logoColor=white)](https://hacs.xyz/)
-[![Home Assistant >= 2025.1.0](https://img.shields.io/badge/Home%20Assistant-2025.1.0%2B-18BCF2?style=flat-square&logo=homeassistant&logoColor=white)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/dynamic/json?style=flat-square&label=version&query=%24.version&url=https%3A%2F%2Fraw.githubusercontent.com%2FHellsing%2Fenergy-device-bridge%2Fmain%2Fcustom_components%2Fenergy_device_bridge%2Fmanifest.json)](./custom_components/energy_device_bridge/manifest.json)
-[![License MIT](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](./LICENSE)
-[![Tests](https://img.shields.io/github/actions/workflow/status/Hellsing/energy-device-bridge/validate.yml?style=flat-square&label=tests)](https://github.com/Hellsing/energy-device-bridge/actions/workflows/validate.yml)
-[![Hassfest](https://img.shields.io/github/actions/workflow/status/Hellsing/energy-device-bridge/hassfest.yml?style=flat-square&label=hassfest)](https://github.com/Hellsing/energy-device-bridge/actions/workflows/hassfest.yml)
-[![HACS validation](https://img.shields.io/github/actions/workflow/status/Hellsing/energy-device-bridge/hacs.yml?style=flat-square&label=hacs)](https://github.com/Hellsing/energy-device-bridge/actions/workflows/hacs.yml)
+[![Tests](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/validate.yml/badge.svg)](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/validate.yml)
+[![Hassfest](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/hassfest.yml/badge.svg)](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/hassfest.yml)
+[![HACS validation](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/hacs.yml/badge.svg)](https://github.com/Codetector1374/Energy-Device-Bridge/actions/workflows/hacs.yml)
+[![License MIT](https://img.shields.io/badge/license-MIT-blue)](./LICENSE)
 
-Creates persistent virtual power/energy entities so your Energy Dashboard totals stay continuous when the source meter resets, rolls over, or is replaced.
+Give an appliance a stable Home Assistant energy sensor even when you move, replace, or remove its smart plug. Add the **bridge energy sensor** to the Energy dashboard as an individual device. Don't also count the physical meter for the same appliance.
 
-This custom integration builds a virtual consumer in Home Assistant from your source sensors. The virtual energy sensor is monotonic (`kWh`) and preserves accumulated totals across restarts and source drops, so long-term energy tracking remains stable.
-
-## Key highlights
-
-- Config entry setup in the UI (no YAML setup required).
-- Virtual energy sensor that only accumulates positive source deltas.
-- Optional virtual power passthrough sensor, normalized to `kW`.
-- Built-in maintenance actions to adopt baseline, reset, set total, and import history.
-- Optional one-time source history replay into bridge statistics on creation.
-- Runtime Repairs issues and diagnostics with redacted sensitive fields.
+This fork of [Hellsing's Energy Device Bridge](https://github.com/Hellsing/energy-device-bridge) uses the same `energy_device_bridge` domain. Install only one copy. This fork tracks live readings only. It does not backfill history or purge Recorder data when an entry is removed. Before upgrading, back up Home Assistant and remove any automations that call the former history import or Recorder cleanup actions.
 
 ## Installation
 
-### HACS (recommended)
+Requires Home Assistant Core **2026.10.4 or newer**.
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Hellsing&repository=energy-device-bridge&category=integration)
+- **HACS:** Add `https://github.com/Codetector1374/Energy-Device-Bridge` under **HACS → Custom repositories**, type **Integration**. Download Energy Device Bridge from this fork.
+- **Manual:** Copy the entire `custom_components/energy_device_bridge` folder into `config/custom_components/`, replacing any existing copy rather than merging folders.
 
-1. Open HACS, then go to **Integrations**.
-2. Search for **Energy Device Bridge**.
-3. Select **Download**.
-4. Restart Home Assistant.
-5. Go to **Settings > Devices & Services > Add Integration**.
-6. Select **Energy Device Bridge**.
+Restart Home Assistant. Go to **Settings → Devices & services → Add integration → Energy Device Bridge**. Create one entry per appliance. You can start with just a name and assign a meter later.
 
-### Manual install (advanced)
+## Assigning a meter
 
-1. Copy `custom_components/energy_device_bridge` into your Home Assistant `config/custom_components` directory.
-2. Restart Home Assistant.
-3. Add the integration in **Settings > Devices & Services**.
+Choose a cumulative **energy** sensor in Wh or kWh, ideally with state class `total` or `total_increasing`. Optionally select the same meter's **power** sensor in W or kW. A source can belong to only one appliance. Bridge sensors cannot be sources.
 
-## Configuration
+The bridge exposes energy in kWh (`total_increasing`) and optional power in kW (`measurement`). The first valid energy reading establishes a baseline. For example, if a used plug reads 1,350 kWh when attached and 1,350.4 kWh later, the appliance gains **0.4 kWh**.
 
-Configure each virtual consumer from the UI:
+- **Meter offline:** Leave it assigned. The bridge keeps its total and baseline across outages and restarts so it can count the difference when the meter returns.
+- **Moving a plug:** Clear its source assignments in the integration configuration before moving it. The appliance keeps its total, and an existing power sensor becomes unavailable. Assigning another plug, even the same plug later, starts a new baseline without counting usage while detached.
+- **Replacing a plug:** Change the source in the existing entry rather than deleting the appliance. Removing an entry discards its tracker state; retaining Recorder statistics does not restore that state.
 
-| Field | Required | Notes |
-|---|---|---|
-| Consumer name | Yes | Display name for the created device/entities. |
-| Source energy sensor | Yes | Must be a `sensor` with unit `Wh` or `kWh`. |
-| Source power sensor | No | Optional `sensor` with unit `W` or `kW`. |
-| Source zero-drop handling | Yes | `accept_zero_as_new_cycle` (default) or `ignore_zero_until_non_zero`. |
-| Notify on lower non-zero | Yes | Creates a persistent notification when a lower non-zero source value is detected. |
-| Copy/import source history on create | Yes (default enabled) | Replays available source history and imports bridge statistics once after creation. |
+## Handling odd readings
 
-You can update configuration later from the integration gear menu (**Configure**) or options menu.
+The bridge adds positive changes to the total. A lower nonzero reading is held for confirmation rather than immediately changing the baseline. A temporary dip followed by a return to the old reading should not count as new consumption.
 
-## What it creates
+| Option | Behavior |
+|---|---|
+| Source zero-drop handling | `accept_zero_as_new_cycle` (default) treats zero as a reset. Choose `ignore_zero_until_non_zero` for meters that briefly report zero; the next nonzero reading establishes a baseline. |
+| Notify on lower non-zero | Enable persistent notifications for lower nonzero readings. Off by default. |
+| Maximum power (W) | Set a plausible upper bound on average power between energy readings to screen out implausible jumps. Use `0` (default) to disable the limit. Allow headroom for rounding and irregular reporting. |
 
-Each config entry creates one Home Assistant device and these entities:
+Check **Settings → Repairs** for source problems. If the meter has a new, known-good reading, adopt it as a baseline to resume tracking without adding the gap.
 
-| Type | Entity | Created when |
-|---|---|---|
-| Sensor | `Energy` (`kWh`, `state_class: total_increasing`) | Always |
-| Sensor | `Power` (`kW`, `state_class: measurement`) | Only if source power sensor is configured |
-| Button | `Adopt current source as baseline` | Always |
-| Button | `Reset tracker` | Always |
-| Button | `Import source history` | Always |
+## Maintenance
 
-Services exposed by the integration:
+Target the **bridge energy sensor** in **Developer Tools → Actions**:
 
-- `energy_device_bridge.adopt_current_source_as_baseline` (targets bridge energy sensor entities)
-- `energy_device_bridge.reset_tracker` (targets bridge energy sensor entities)
-- `energy_device_bridge.set_virtual_total` (targets bridge energy sensor entities, requires `value_kwh`)
-- `energy_device_bridge.import_source_history` (requires `config_entry_id`)
-- `energy_device_bridge.cleanup_recorder_data` (targets entities to fully remove recorder history/statistics)
+| Action | Effect |
+|---|---|
+| `energy_device_bridge.adopt_current_source_as_baseline` | Use the current source reading without changing the accumulated total. Also available as a button. |
+| `energy_device_bridge.reset_tracker` | Reset the tracker to zero. Also available as a button. |
+| `energy_device_bridge.set_virtual_total` | Set the total to `value_kwh` in kWh. This does not populate earlier hours on the Energy dashboard. |
 
-## Behavior
+Manual changes can affect how Home Assistant interprets consumption. Don't reset the tracker just to change plugs.
 
-- The bridge listens to source sensor state changes (event-driven, no polling).
-- Source energy is normalized to `kWh`.
-- First valid sample becomes baseline.
-- Positive deltas are added to the virtual total.
-- Lower source values never decrease the virtual total.
+## Development and support
 
-Reset/rollover handling:
+Use Python 3.14.2 or newer in the 3.14 series. Install `requirements_test.txt` and run `python -m pytest tests/components/energy_device_bridge -q` on the fixture package's supported Core (2026.10.4). For the clean installation test, install `homeassistant==2026.12.3` in a separate environment and run `python tests/clean_install.py`. The [test workflow](.github/workflows/validate.yml) checks clean installation on both versions.
 
-- `accept_zero_as_new_cycle` (default): a drop to zero is accepted immediately as the new baseline.
-- `ignore_zero_until_non_zero`: zero is ignored until a later non-zero reading appears, then that reading becomes the new baseline.
-- Lower non-zero drops are treated as reset/replacement events: baseline is updated, total is preserved, and optional notification can be shown.
-
-History import:
-
-- Uses Home Assistant recorder/history/statistics APIs.
-- Replays retained source history through the same bridge logic used for live updates.
-- Imports hourly statistics rows for the bridge energy sensor.
-- If older raw history is already purged by recorder retention, it cannot be reconstructed.
-
-## Troubleshooting and limitations
-
-- Source entities must be `sensor` entities with supported units (`Wh`/`kWh`, optional `W`/`kW`).
-- Recommended source energy `state_class` is `total` or `total_increasing`; missing `state_class` is tolerated, while other values raise a Repair issue.
-- If source sensors are missing or invalid, check **Settings > Repairs** for actionable warnings.
-- One bridge entry maps to one source energy sensor and an optional source power sensor.
-- Reauthentication is not applicable (no external account or token auth).
-
-## Support
-
-- Report issues: [GitHub Issues](https://github.com/Hellsing/energy-device-bridge/issues)
-- Documentation: [README](./README.md)
-- Download diagnostics from the integration menu before opening an issue.
-
-Optional debug logging:
-
-```yaml
-logger:
-  logs:
-    custom_components.energy_device_bridge: debug
-```
+To report a problem, download diagnostics from the integration menu and [open an issue in this fork](https://github.com/Codetector1374/Energy-Device-Bridge/issues). Include the Core version and the physical meter readings around the incident.

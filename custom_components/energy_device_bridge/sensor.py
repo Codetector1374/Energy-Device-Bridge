@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import logging
+from math import isfinite
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -22,6 +22,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Event, HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.typing import StateType
@@ -29,7 +30,7 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 
 from . import EnergyDeviceBridgeConfigEntry
-from .bridge_logic import apply_source_sample
+from .bridge_logic import apply_source_sample, set_baseline
 from .const import (
     ATTR_AWAITING_NON_ZERO_AFTER_ZERO_DROP,
     ATTR_CURRENT_NORMALIZED_SOURCE_UNIT,
@@ -40,36 +41,22 @@ from .const import (
     ATTR_LAST_VALID_SOURCE_SAMPLE_TS,
     ATTR_LAST_ZERO_DROP_AT,
     ATTR_LOWER_VALUE_COUNT,
-    ATTR_HISTORY_IMPORT_HAS_RUN,
-    ATTR_HISTORY_IMPORT_CREATE_INVOKED,
-    ATTR_HISTORY_IMPORT_HOURS_IMPORTED,
-    ATTR_HISTORY_IMPORT_IN_PROGRESS,
-    ATTR_HISTORY_IMPORT_LAST_ERROR,
-    ATTR_HISTORY_IMPORT_LAST_FINISHED_AT,
-    ATTR_HISTORY_IMPORT_LAST_IMPORTED_HOUR_START,
-    ATTR_HISTORY_IMPORT_LAST_RESULT,
-    ATTR_HISTORY_IMPORT_LAST_STARTED_AT,
-    ATTR_HISTORY_IMPORT_PERIOD_END,
-    ATTR_HISTORY_IMPORT_PERIOD_START,
-    ATTR_HISTORY_IMPORT_RETENTION_LIMITED,
-    ATTR_HISTORY_IMPORT_SAMPLES_PROCESSED,
     ATTR_RESET_DETECTED_COUNT,
     ATTR_ZERO_DROP_COUNT,
+    CONF_MAX_POWER_W,
     CONF_NOTIFY_ON_LOWER_NON_ZERO,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING,
     CONF_ZERO_DROP_POLICY,
+    DEFAULT_MAX_POWER_W,
     DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
     DEFAULT_ZERO_DROP_POLICY,
     DOMAIN,
     ISSUE_ENERGY_STATE_CLASS_INVALID,
     ISSUE_ENERGY_UNIT_UNSUPPORTED,
     ISSUE_POWER_UNIT_UNSUPPORTED,
+    ISSUE_SOURCE_ANOMALY,
     ISSUE_SOURCE_ENTITY_MISSING,
 )
 from .models import ConsumerConfig, EnergyTrackerState
-
-_LOGGER = logging.getLogger(__name__)
 
 _POWER_DESCRIPTION = SensorEntityDescription(
     key="power",
@@ -99,27 +86,17 @@ def _parse_numeric(value: StateType) -> float | None:
     }:
         return None
     try:
-        return float(value)
+        numeric = float(value)
+        return numeric if isfinite(numeric) else None
     except (TypeError, ValueError):
         return None
 
 
 def _convert_energy_to_kwh(value: float, unit: str | None) -> float | None:
     """Convert source energy values to canonical kWh."""
-    if not unit:
+    if unit not in (UnitOfEnergy.WATT_HOUR, UnitOfEnergy.KILO_WATT_HOUR):
         return None
-    try:
-        return float(EnergyConverter.convert(value, unit, UnitOfEnergy.KILO_WATT_HOUR))
-    except (TypeError, ValueError):
-        return None
-
-
-def _is_supported_energy_unit(unit: str | None) -> bool:
-    if not unit:
-        return False
-    if unit not in {UnitOfEnergy.WATT_HOUR, UnitOfEnergy.KILO_WATT_HOUR}:
-        return False
-    return _convert_energy_to_kwh(1.0, unit) is not None
+    return float(EnergyConverter.convert(value, unit, UnitOfEnergy.KILO_WATT_HOUR))
 
 
 def _is_supported_power_unit(unit: str | None) -> bool:
@@ -180,10 +157,7 @@ class EnergyDeviceBridgePowerSensor(EnergyDeviceBridgeSensorBase):
     def __init__(self, entry: EnergyDeviceBridgeConfigEntry) -> None:
         super().__init__(entry.runtime_data.consumer)
         self._entry = entry
-        source_entity_id = entry.runtime_data.consumer.source_power_entity_id
-        if source_entity_id is None:
-            raise ValueError("Power source entity is required for power sensor setup")
-        self._source_entity_id = source_entity_id
+        self._source_entity_id = self._consumer.source_power_entity_id
         self._unsub_source: Callable[[], None] | None = None
         self._attr_unique_id = f"{self._consumer.consumer_uuid}_power"
         self._attr_device_info = entry.runtime_data.device_info
@@ -197,6 +171,8 @@ class EnergyDeviceBridgePowerSensor(EnergyDeviceBridgeSensorBase):
 
     async def async_added_to_hass(self) -> None:
         """Handle entity addition."""
+        if self._source_entity_id is None:
+            return
         self._refresh_from_source()
         self._unsub_source = async_track_state_change_event(
             self.hass,
@@ -217,6 +193,7 @@ class EnergyDeviceBridgePowerSensor(EnergyDeviceBridgeSensorBase):
 
     @callback
     def _refresh_from_source(self) -> None:
+        assert self._source_entity_id is not None
         source_state = self.hass.states.get(self._source_entity_id)
         if source_state is None or source_state.state == STATE_UNAVAILABLE:
             self._attr_available = False
@@ -315,19 +292,21 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
                 self._tracker.virtual_total_kwh = restored_total
                 self._attr_native_value = round(restored_total, 6)
 
-        self._unsub_source = async_track_state_change_event(
-            self.hass,
-            [self._source_entity_id],
-            self._async_handle_source_change,
-        )
-        # Keep sensor unavailable while any history import is expected/in progress.
-        if self._is_blocked_by_history_import:
-            self._attr_available = False
-            self.async_write_ha_state()
-            return
-        # Process current source state as an immediate baseline/update.
-        self._async_process_source_state()
-        self.async_write_ha_state()
+        if (
+            self._tracker.last_source_entity_id is not None
+            and self._tracker.last_source_entity_id != self._source_entity_id
+        ):
+            set_baseline(self._tracker)
+            await self._entry.runtime_data.store.async_save(self._tracker)
+        if self._tracker.pending_kwh is not None:
+            self._set_anomaly(True)
+        if self._source_entity_id is not None:
+            self._unsub_source = async_track_state_change_event(
+                self.hass,
+                [self._source_entity_id],
+                self._async_handle_source_change,
+            )
+            self._async_process_source_state()
 
     async def async_will_remove_from_hass(self) -> None:
         """Handle cleanup on remove."""
@@ -347,12 +326,9 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
     @callback
     def _async_process_source_state(self) -> None:
         """Apply required non-decreasing accumulation algorithm."""
-        if self._is_blocked_by_history_import:
-            self._attr_available = False
-            return
+        assert self._source_entity_id is not None
         source_state = self.hass.states.get(self._source_entity_id)
         if source_state is None:
-            self._attr_available = False
             self._entry.runtime_data.set_issue(
                 self.hass,
                 ISSUE_SOURCE_ENTITY_MISSING,
@@ -364,39 +340,36 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
         self._entry.runtime_data.set_issue(
             self.hass, ISSUE_SOURCE_ENTITY_MISSING, is_active=False
         )
-        if source_state.state == STATE_UNAVAILABLE:
-            self._attr_available = False
+        if source_state.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
             return
-        self._attr_available = True
-
         source_numeric = _parse_numeric(source_state.state)
-        if source_numeric is None:
+        if source_numeric is None or source_numeric < 0:
+            self._set_anomaly(True)
             return
 
         source_unit = source_state.attributes.get("unit_of_measurement")
         state_class = source_state.attributes.get("state_class")
         # Missing state_class is tolerated for compatibility, while incompatible
         # values still surface as a runtime Repair issue.
+        valid_class = state_class in (
+            SensorStateClass.TOTAL,
+            SensorStateClass.TOTAL_INCREASING,
+            None,
+        )
         self._entry.runtime_data.set_issue(
             self.hass,
             ISSUE_ENERGY_STATE_CLASS_INVALID,
-            is_active=state_class
-            not in (
-                SensorStateClass.TOTAL,
-                SensorStateClass.TOTAL_INCREASING,
-                None,
-            ),
+            is_active=not valid_class,
             translation_placeholders={"state_class": str(state_class)},
         )
-        energy_unit_supported = _is_supported_energy_unit(source_unit)
+        source_kwh = _convert_energy_to_kwh(source_numeric, source_unit)
         self._entry.runtime_data.set_issue(
             self.hass,
             ISSUE_ENERGY_UNIT_UNSUPPORTED,
-            is_active=not energy_unit_supported,
+            is_active=source_kwh is None,
             translation_placeholders={"unit": str(source_unit)},
         )
-        source_kwh = _convert_energy_to_kwh(source_numeric, source_unit)
-        if source_kwh is None:
+        if source_kwh is None or not valid_class:
             return
 
         result = apply_source_sample(
@@ -405,33 +378,29 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
             source_kwh=source_kwh,
             sample_ts_iso=dt_util.utcnow().isoformat(),
             zero_drop_policy=self._zero_drop_policy,
+            max_power_w=self._max_power_w,
         )
-        if result.event_kind in {"zero_drop_ignored_until_non_zero", "lower_non_zero"}:
-            _LOGGER.debug(
-                "Source energy reset/rollover for %s: kind=%s previous=%s current=%s",
-                self._source_entity_id,
-                result.event_kind,
-                result.previous_kwh,
-                result.new_kwh if result.new_kwh is not None else source_kwh,
-            )
+        self._set_anomaly(result.anomaly)
         if (
-            result.event_kind == "lower_non_zero"
-            and self._notify_on_lower_non_zero
+            result.reset_kwh is not None
             and result.previous_kwh is not None
-            and result.new_kwh is not None
+            and self._notify_on_lower_non_zero
         ):
-            self._create_lower_non_zero_notification(
-                result.previous_kwh, result.new_kwh
-            )
+            self._create_lower_non_zero_notification(result.previous_kwh, result.reset_kwh)
         self._attr_native_value = round(self._tracker.virtual_total_kwh, 6)
         self._schedule_save()
 
+    def _set_anomaly(self, active: bool) -> None:
+        self._entry.runtime_data.set_issue(self.hass, ISSUE_SOURCE_ANOMALY, is_active=active)
+
     def _schedule_save(self) -> None:
-        """Persist tracker state and keep a reference to task."""
+        """Persist tracker state after a short delay."""
         self._entry.runtime_data.store.async_schedule_save(self._tracker)
 
     def _get_current_source_kwh(self) -> float:
         """Read current valid source value in kWh for maintenance actions."""
+        if self._source_entity_id is None:
+            raise HomeAssistantError("No source energy sensor assigned")
         source_state = self.hass.states.get(self._source_entity_id)
         if source_state is None:
             raise HomeAssistantError("Configured source energy sensor no longer exists")
@@ -439,10 +408,12 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
             raise HomeAssistantError("Configured source energy sensor is unavailable")
 
         source_numeric = _parse_numeric(source_state.state)
-        if source_numeric is None:
-            raise HomeAssistantError(
-                "Configured source energy sensor state is not numeric"
-            )
+        if source_numeric is None or source_numeric < 0:
+            raise HomeAssistantError("Invalid source energy reading")
+        if source_state.attributes.get("state_class") not in (
+            SensorStateClass.TOTAL, SensorStateClass.TOTAL_INCREASING, None
+        ):
+            raise HomeAssistantError("Invalid source energy state class")
 
         source_kwh = _convert_energy_to_kwh(
             source_numeric, source_state.attributes.get("unit_of_measurement")
@@ -452,6 +423,10 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
                 "Configured source energy sensor unit is unsupported"
             )
         return source_kwh
+
+    @property
+    def _max_power_w(self) -> float:
+        return float(self._entry.options.get(CONF_MAX_POWER_W, DEFAULT_MAX_POWER_W))
 
     @property
     def _zero_drop_policy(self) -> str:
@@ -494,24 +469,30 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
 
     async def async_adopt_current_source_as_baseline(self) -> None:
         """Adopt current valid source value as new baseline without changing total."""
-        source_kwh = self._get_current_source_kwh()
-        self._tracker.last_source_entity_id = self._source_entity_id
-        self._tracker.last_source_energy_value_kwh = source_kwh
-        self._tracker.last_valid_source_sample_ts = dt_util.utcnow().isoformat()
-        self._tracker.current_normalized_source_unit = UnitOfEnergy.KILO_WATT_HOUR
+        self._adopt_source()
         self._schedule_save()
         self.async_write_ha_state()
+
+    def _adopt_source(self) -> None:
+        set_baseline(
+            self._tracker,
+            self._source_entity_id,
+            self._get_current_source_kwh(),
+            dt_util.utcnow().isoformat(),
+        )
+        self._set_anomaly(False)
 
     async def async_reset_tracker(self) -> None:
         """Reset virtual total and clear baseline metadata."""
         self._tracker = EnergyTrackerState()
         self._attr_native_value = 0.0
+        self._set_anomaly(False)
         self._schedule_save()
         self.async_write_ha_state()
 
     async def async_set_virtual_total(self, value_kwh: float) -> None:
         """Set virtual total and reset/adopt baseline metadata."""
-        if value_kwh < 0:
+        if not isfinite(value_kwh) or value_kwh < 0:
             raise ServiceValidationError(
                 "Energy Device Bridge action error",
                 translation_domain=DOMAIN,
@@ -520,56 +501,11 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
         self._tracker.virtual_total_kwh = float(value_kwh)
         self._attr_native_value = round(self._tracker.virtual_total_kwh, 6)
         try:
-            source_kwh = self._get_current_source_kwh()
-            self._tracker.last_source_entity_id = self._source_entity_id
-            self._tracker.last_source_energy_value_kwh = source_kwh
-            self._tracker.last_valid_source_sample_ts = dt_util.utcnow().isoformat()
-            self._tracker.current_normalized_source_unit = UnitOfEnergy.KILO_WATT_HOUR
+            self._adopt_source()
         except HomeAssistantError:
-            self._tracker.last_source_entity_id = None
-            self._tracker.last_source_energy_value_kwh = None
-            self._tracker.awaiting_non_zero_after_zero_drop = False
-            self._tracker.last_valid_source_sample_ts = None
-            self._tracker.current_normalized_source_unit = None
+            set_baseline(self._tracker)
         self._schedule_save()
         self.async_write_ha_state()
-
-    async def async_apply_import_tracker_state(self, state: EnergyTrackerState) -> None:
-        """Replace runtime tracker state after history import."""
-        self._tracker = EnergyTrackerState.from_dict(state.as_dict())
-        self._attr_native_value = round(self._tracker.virtual_total_kwh, 6)
-        self._attr_available = not self._tracker.history_import_in_progress
-        self._schedule_save()
-        self.async_write_ha_state()
-
-    async def async_prepare_for_manual_history_import(self) -> None:
-        """Reset tracker and make sensor unavailable before manual import."""
-        self._tracker = EnergyTrackerState()
-        self._tracker.history_import_in_progress = True
-        self._tracker.history_import_last_started_at = dt_util.utcnow().isoformat()
-        self._tracker.history_import_last_error = None
-        self._attr_available = False
-        # Keep native value untouched while unavailable to avoid writing a new 0-state row.
-        await self._entry.runtime_data.store.async_flush_pending(self._tracker)
-        self.async_write_ha_state()
-
-    @property
-    def _is_blocked_by_history_import(self) -> bool:
-        """Return whether live source processing must be blocked during import."""
-        return bool(
-            self._tracker.history_import_in_progress
-            or self._is_waiting_for_initial_history_import
-        )
-
-    @property
-    def _is_waiting_for_initial_history_import(self) -> bool:
-        return bool(
-            self._entry.options.get(CONF_COPY_SOURCE_HISTORY_ON_CREATE, True)
-            and self._entry.options.get(
-                CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING, False
-            )
-            and not self._tracker.history_import_has_run
-        )
 
     @property
     def runtime_diagnostics(self) -> dict[str, Any]:
@@ -588,28 +524,9 @@ class EnergyDeviceBridgeEnergySensor(EnergyDeviceBridgeSensorBase, RestoreSensor
             ATTR_LAST_LOWER_VALUE_EVENT: self._tracker.last_lower_value_event,
             CONF_ZERO_DROP_POLICY: self._zero_drop_policy,
             CONF_NOTIFY_ON_LOWER_NON_ZERO: self._notify_on_lower_non_zero,
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE: bool(
-                self._entry.options.get(CONF_COPY_SOURCE_HISTORY_ON_CREATE, True)
-            ),
-            ATTR_HISTORY_IMPORT_HAS_RUN: self._tracker.history_import_has_run,
-            ATTR_HISTORY_IMPORT_IN_PROGRESS: self._tracker.history_import_in_progress,
-            ATTR_HISTORY_IMPORT_LAST_STARTED_AT: self._tracker.history_import_last_started_at,
-            ATTR_HISTORY_IMPORT_LAST_FINISHED_AT: self._tracker.history_import_last_finished_at,
-            ATTR_HISTORY_IMPORT_LAST_RESULT: self._tracker.history_import_last_result,
-            ATTR_HISTORY_IMPORT_LAST_ERROR: self._tracker.history_import_last_error,
-            ATTR_HISTORY_IMPORT_RETENTION_LIMITED: (
-                self._tracker.history_import_retention_limited
-            ),
-            ATTR_HISTORY_IMPORT_SAMPLES_PROCESSED: (
-                self._tracker.history_import_samples_processed
-            ),
-            ATTR_HISTORY_IMPORT_HOURS_IMPORTED: self._tracker.history_import_hours_imported,
-            ATTR_HISTORY_IMPORT_PERIOD_START: self._tracker.history_import_period_start,
-            ATTR_HISTORY_IMPORT_PERIOD_END: self._tracker.history_import_period_end,
-            ATTR_HISTORY_IMPORT_LAST_IMPORTED_HOUR_START: (
-                self._tracker.history_import_last_imported_hour_start
-            ),
-            ATTR_HISTORY_IMPORT_CREATE_INVOKED: self._tracker.history_import_create_invoked,
+            CONF_MAX_POWER_W: self._max_power_w,
+            "pending_kwh": self._tracker.pending_kwh,
+            "pending_ts": self._tracker.pending_ts,
         }
 
 
@@ -620,6 +537,9 @@ async def async_setup_entry(
 ) -> None:
     """Set up Energy Device Bridge sensors from config entry."""
     entities: list[SensorEntity] = [EnergyDeviceBridgeEnergySensor(entry)]
-    if entry.runtime_data.consumer.source_power_entity_id:
+    consumer = entry.runtime_data.consumer
+    if consumer.source_power_entity_id or er.async_get(hass).async_get_entity_id(
+        "sensor", DOMAIN, f"{consumer.consumer_uuid}_power"
+    ):
         entities.insert(0, EnergyDeviceBridgePowerSensor(entry))
     async_add_entities(entities)

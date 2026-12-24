@@ -4,21 +4,34 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   tests:
-    name: Tests
+    name: Home Assistant ${{ matrix.core }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        core: ["2026.10.4", "2026.12.3"]
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/checkout@v6
         with:
-          python-version: "3.12"
-      - name: Install test dependencies
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Run integration tests with the fixture package's supported Core
+        if: matrix.core == '2026.10.4'
         run: |
-          python -m pip install --upgrade pip
-          python -m pip install -r requirements_test.txt
-      - name: Run tests
-        run: python -m pytest tests/components/energy_device_bridge -q
+          python -m pip install -r requirements_test.txt "homeassistant==${{ matrix.core }}"
+          python -m pytest tests/components/energy_device_bridge -q
+      - name: Exercise a clean installation with Recorder
+        run: |
+          python -m pip install "homeassistant==${{ matrix.core }}"
+          python tests/clean_install.py

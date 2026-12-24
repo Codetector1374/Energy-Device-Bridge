@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "Name des Verbrauchers",
           "source_power_entity_id": "Quell-Leistungssensor (optional)",
-          "source_energy_entity_id": "Quell-Energiesensor",
+          "source_energy_entity_id": "Energie-Quellsensor (optional)",
           "zero_drop_policy": "Verhalten bei Quellwert 0",
           "notify_on_lower_non_zero": "Dauerhafte Benachrichtigung bei niedrigerem, nicht-null Quellwert erstellen",
-          "copy_source_history_on_create": "Verfügbare Quellhistorie nach der Erstellung in die Bridge-Statistiken importieren"
+          "max_power_w": "Maximale Leistung (0 deaktiviert die Grenze)"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "Dieses Leistungs-/Energiequellenpaar wird bereits verwendet.",
       "entity_not_found": "Die gewählte Entität wurde nicht gefunden.",
       "must_be_sensor": "Die gewählte Entität muss ein Sensor sein.",
       "name_required": "Bitte gib einen Namen an.",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "Energiequelle muss numerische Werte haben.",
       "invalid_power_unit": "Leistungsquelle muss die Einheit W oder kW haben.",
       "invalid_energy_unit": "Energiequelle muss die Einheit Wh oder kWh haben.",
-      "invalid_energy_state_class": "Energiequelle sollte die Zustandsklasse total oder total_increasing verwenden."
+      "invalid_energy_state_class": "Energiequelle sollte die Zustandsklasse total oder total_increasing verwenden.",
+      "duplicate_source": "Ein anderer Verbraucher verwendet diesen Sensor bereits.",
+      "power_requires_energy": "Wähle zuerst einen Energiesensor aus.",
+      "bridge_source": "Sensoren von Energy Device Bridge können nicht als Quellen dienen.",
+      "invalid_max_power": "Gib eine endliche Wattzahl größer oder gleich null ein."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Virtuellen Verbraucher konfigurieren",
-        "description": "Aktualisiere diesen Energy Device Bridge-Verbraucher über das Konfigurationsmenü.",
+        "description": "Entferne beide Sensoren, um die Quelle zu trennen und den Gesamtwert zu behalten.",
         "data": {
           "consumer_name": "Name des Verbrauchers",
           "source_power_entity_id": "Quell-Leistungssensor (optional)",
-          "source_energy_entity_id": "Quell-Energiesensor",
+          "source_energy_entity_id": "Energie-Quellsensor (optional)",
           "zero_drop_policy": "Verhalten bei Quellwert 0",
           "notify_on_lower_non_zero": "Dauerhafte Benachrichtigung bei niedrigerem, nicht-null Quellwert erstellen",
-          "copy_source_history_on_create": "Verfügbare Quellhistorie nach der Erstellung in die Bridge-Statistiken importieren"
+          "max_power_w": "Maximale Leistung (0 deaktiviert die Grenze)"
         }
       }
     },
     "error": {
-      "duplicate_pair": "Dieses Leistungs-/Energiequellenpaar wird bereits verwendet.",
       "entity_not_found": "Die gewählte Entität wurde nicht gefunden.",
       "must_be_sensor": "Die gewählte Entität muss ein Sensor sein.",
       "name_required": "Bitte gib einen Namen an.",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "Energiequelle muss numerische Werte haben.",
       "invalid_power_unit": "Leistungsquelle muss die Einheit W oder kW haben.",
       "invalid_energy_unit": "Energiequelle muss die Einheit Wh oder kWh haben.",
-      "invalid_energy_state_class": "Energiequelle sollte die Zustandsklasse total oder total_increasing verwenden."
+      "invalid_energy_state_class": "Energiequelle sollte die Zustandsklasse total oder total_increasing verwenden.",
+      "duplicate_source": "Ein anderer Verbraucher verwendet diesen Sensor bereits.",
+      "power_requires_energy": "Wähle zuerst einen Energiesensor aus.",
+      "bridge_source": "Sensoren von Energy Device Bridge können nicht als Quellen dienen.",
+      "invalid_max_power": "Gib eine endliche Wattzahl größer oder gleich null ein."
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "Tracker zurücksetzen"
-      },
-      "import_source_history": {
-        "name": "Quellhistorie importieren"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "state_class der Energiequelle ist ungültig",
       "description": "Die state_class `{state_class}` ist ungültig. Verwende `total` oder `total_increasing`."
+    },
+    "source_anomaly": {
+      "title": "Unerwarteter Energiewert",
+      "description": "Prüfe den Quellsensor und die maximale Leistung. Übernimm bei Bedarf den aktuellen Wert als Basis, um den Gesamtwert zu behalten."
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "Ein Quellhistorie-Import läuft für diese Bridge bereits."
-    },
-    "service_entry_not_found": {
-      "message": "Energy Device Bridge Eintrag `{entry_id}` wurde nicht gefunden."
-    },
     "service_entry_not_loaded": {
       "message": "Der ausgewählte Energy Device Bridge Eintrag ist nicht geladen."
     },
@@ -145,16 +145,6 @@
         "value_kwh": {
           "name": "Virtueller Gesamtwert (kWh)",
           "description": "Neuer virtueller Gesamtwert in kWh."
-        }
-      }
-    },
-    "import_source_history": {
-      "name": "Quellhistorie importieren",
-      "description": "Spielt verfügbare Quellhistorie durch die Bridge-Logik nach und importiert historische Bridge-Statistiken für eine Bridge-Instanz.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Config-Entry-ID",
-          "description": "Ziel-Config-Entry-ID der Energy Device Bridge."
         }
       }
     }

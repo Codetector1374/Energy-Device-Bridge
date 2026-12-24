@@ -11,6 +11,7 @@ from homeassistant.const import UnitOfEnergy, UnitOfPower
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.data_entry_flow import UnknownStep
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util.unit_conversion import EnergyConverter
 import pytest
@@ -19,13 +20,12 @@ from pytest_homeassistant_custom_component.common import MockConfigEntry
 from custom_components.energy_device_bridge.const import (
     CONF_CONSUMER_NAME,
     CONF_CONSUMER_UUID,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING,
+    CONF_MAX_POWER_W,
     CONF_NOTIFY_ON_LOWER_NON_ZERO,
     CONF_SOURCE_ENERGY_ENTITY_ID,
     CONF_SOURCE_POWER_ENTITY_ID,
     CONF_ZERO_DROP_POLICY,
-    DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE,
+    DEFAULT_MAX_POWER_W,
     DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
     DEFAULT_ZERO_DROP_POLICY,
     DOMAIN,
@@ -57,6 +57,7 @@ async def test_config_flow_happy_path(hass: HomeAssistant) -> None:
         context={"source": SOURCE_USER},
         data={
             CONF_CONSUMER_NAME: "Kuhlschrank",
+            CONF_MAX_POWER_W: 800.5,
             CONF_SOURCE_POWER_ENTITY_ID: "sensor.test_power",
             CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.test_energy",
             CONF_ZERO_DROP_POLICY: ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO,
@@ -71,8 +72,7 @@ async def test_config_flow_happy_path(hass: HomeAssistant) -> None:
         == ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO
     )
     assert result["options"][CONF_NOTIFY_ON_LOWER_NON_ZERO] is True
-    assert result["options"][CONF_COPY_SOURCE_HISTORY_ON_CREATE] is True
-    assert result["options"][CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING] is True
+    assert result["options"][CONF_MAX_POWER_W] == 800.5
 
 
 @pytest.mark.asyncio
@@ -100,16 +100,97 @@ async def test_config_flow_accepts_missing_power_source(hass: HomeAssistant) -> 
         result["options"][CONF_NOTIFY_ON_LOWER_NON_ZERO]
         == DEFAULT_NOTIFY_ON_LOWER_NON_ZERO
     )
-    assert (
-        result["options"][CONF_COPY_SOURCE_HISTORY_ON_CREATE]
-        == DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE
-    )
-    assert result["options"][CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING] is True
+    assert result["options"][CONF_MAX_POWER_W] == DEFAULT_MAX_POWER_W
 
 
 @pytest.mark.asyncio
-async def test_duplicate_pair_is_blocked(hass: HomeAssistant) -> None:
-    """Flow prevents duplicate power/energy pairs."""
+async def test_create_unassigned_and_detach(hass: HomeAssistant) -> None:
+    """Omitting the suggestions clears both sources and releases them for reuse."""
+    await _init_integration(hass)
+    hass.states.async_set("sensor.p1", 100, {"unit_of_measurement": UnitOfPower.WATT})
+    hass.states.async_set(
+        "sensor.e1", 1, {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
+    )
+    sources = {
+        CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.e1",
+        CONF_SOURCE_POWER_ENTITY_ID: "sensor.p1",
+    }
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_CONSUMER_NAME: "A"},
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    entry = result["result"]
+    assert all(entry.data[key] is None for key in sources)
+    await hass.async_block_till_done()
+
+    for selection in (sources, sources, {}):
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        done = await hass.config_entries.options.async_configure(
+            flow["flow_id"], {CONF_CONSUMER_NAME: "A", **selection}
+        )
+        assert done["type"] is FlowResultType.CREATE_ENTRY
+        assert all(entry.data[key] == selection.get(key) for key in sources)
+        await hass.async_block_till_done()
+
+    reused = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_CONSUMER_NAME: "B", **sources},
+    )
+    assert reused["type"] is FlowResultType.CREATE_ENTRY
+
+
+@pytest.mark.asyncio
+async def test_reject_power_only(hass: HomeAssistant) -> None:
+    """A power source requires a cumulative energy source."""
+    await _init_integration(hass)
+    hass.states.async_set("sensor.p1", 100, {"unit_of_measurement": UnitOfPower.WATT})
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={CONF_CONSUMER_NAME: "A", CONF_SOURCE_POWER_ENTITY_ID: "sensor.p1"},
+    )
+    assert result["errors"] == {CONF_SOURCE_POWER_ENTITY_ID: "power_requires_energy"}
+
+
+@pytest.mark.asyncio
+async def test_reject_bridge_sources(hass: HomeAssistant) -> None:
+    """Bridge outputs cannot be used as inputs, even if currently unavailable."""
+    await _init_integration(hass)
+    registry = er.async_get(hass)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": SOURCE_USER},
+        data={
+            CONF_CONSUMER_NAME: "A",
+            CONF_SOURCE_POWER_ENTITY_ID: registry.async_get_or_create(
+                "sensor", DOMAIN, "bridge_power"
+            ).entity_id,
+            CONF_SOURCE_ENERGY_ENTITY_ID: registry.async_get_or_create(
+                "sensor", DOMAIN, "bridge_energy"
+            ).entity_id,
+        },
+    )
+    assert result["errors"] == {
+        CONF_SOURCE_POWER_ENTITY_ID: "bridge_source",
+        CONF_SOURCE_ENERGY_ENTITY_ID: "bridge_source",
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("power", "energy", "duplicate"),
+    [
+        ("sensor.p1", "sensor.e2", CONF_SOURCE_POWER_ENTITY_ID),
+        ("sensor.p2", "sensor.e1", CONF_SOURCE_ENERGY_ENTITY_ID),
+    ],
+)
+async def test_duplicate_source_is_blocked(
+    hass: HomeAssistant, power: str, energy: str, duplicate: str
+) -> None:
+    """Each source is exclusive, even when paired with a different sensor."""
     await _init_integration(hass)
     hass.states.async_set(
         "sensor.p1",
@@ -133,17 +214,21 @@ async def test_duplicate_pair_is_blocked(hass: HomeAssistant) -> None:
     )
     assert first["type"] is FlowResultType.CREATE_ENTRY
 
+    hass.states.async_set("sensor.p2", 100, {"unit_of_measurement": UnitOfPower.WATT})
+    hass.states.async_set(
+        "sensor.e2", 1, {"unit_of_measurement": UnitOfEnergy.KILO_WATT_HOUR}
+    )
     second = await hass.config_entries.flow.async_init(
         DOMAIN,
         context={"source": SOURCE_USER},
         data={
             CONF_CONSUMER_NAME: "B",
-            CONF_SOURCE_POWER_ENTITY_ID: "sensor.p1",
-            CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.e1",
+            CONF_SOURCE_POWER_ENTITY_ID: power,
+            CONF_SOURCE_ENERGY_ENTITY_ID: energy,
         },
     )
     assert second["type"] is FlowResultType.FORM
-    assert second["errors"]["base"] == "duplicate_pair"
+    assert second["errors"] == {duplicate: "duplicate_source"}
 
 
 @pytest.mark.asyncio
@@ -194,7 +279,7 @@ async def test_options_flow_updates_entry_from_gear_path(hass: HomeAssistant) ->
             CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.e2",
             CONF_ZERO_DROP_POLICY: ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO,
             CONF_NOTIFY_ON_LOWER_NON_ZERO: True,
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE: True,
+            CONF_MAX_POWER_W: 900.5,
         },
     )
     assert done["type"] is FlowResultType.CREATE_ENTRY
@@ -207,7 +292,7 @@ async def test_options_flow_updates_entry_from_gear_path(hass: HomeAssistant) ->
         == ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO
     )
     assert entry.options[CONF_NOTIFY_ON_LOWER_NON_ZERO] is True
-    assert entry.options[CONF_COPY_SOURCE_HISTORY_ON_CREATE] is True
+    assert entry.options[CONF_MAX_POWER_W] == 900.5
 
 
 @pytest.mark.asyncio
@@ -232,7 +317,7 @@ async def test_options_flow_reload_uses_newly_saved_options(hass: HomeAssistant)
         options={
             CONF_ZERO_DROP_POLICY: DEFAULT_ZERO_DROP_POLICY,
             CONF_NOTIFY_ON_LOWER_NON_ZERO: DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE: False,
+            CONF_MAX_POWER_W: 0,
         },
     )
     entry.add_to_hass(hass)
@@ -258,7 +343,7 @@ async def test_options_flow_reload_uses_newly_saved_options(hass: HomeAssistant)
                 CONF_SOURCE_ENERGY_ENTITY_ID: "sensor.e2",
                 CONF_ZERO_DROP_POLICY: ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO,
                 CONF_NOTIFY_ON_LOWER_NON_ZERO: True,
-                CONF_COPY_SOURCE_HISTORY_ON_CREATE: True,
+                CONF_MAX_POWER_W: 500,
             },
         )
         assert done["type"] is FlowResultType.CREATE_ENTRY
@@ -271,7 +356,7 @@ async def test_options_flow_reload_uses_newly_saved_options(hass: HomeAssistant)
         == ZERO_DROP_POLICY_IGNORE_ZERO_UNTIL_NON_ZERO
     )
     assert observed_options_at_reload[0][CONF_NOTIFY_ON_LOWER_NON_ZERO] is True
-    assert observed_options_at_reload[0][CONF_COPY_SOURCE_HISTORY_ON_CREATE] is True
+    assert observed_options_at_reload[0][CONF_MAX_POWER_W] == 500
 
 
 @pytest.mark.asyncio
@@ -306,12 +391,8 @@ async def test_existing_entry_defaults_for_new_options(hass: HomeAssistant) -> N
         )
         == DEFAULT_NOTIFY_ON_LOWER_NON_ZERO
     )
-    assert (
-        entry.options.get(
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE, DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE
-        )
-        == DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE
-    )
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    assert flow["data_schema"]({CONF_CONSUMER_NAME: "Legacy"})[CONF_MAX_POWER_W] == 0
 
 
 @pytest.mark.asyncio
@@ -419,21 +500,19 @@ def test_translation_files_and_runtime_localization_contract() -> None:
     base = Path("custom_components/energy_device_bridge")
     assert not (base / "strings.json").exists()
 
-    en = json.loads((base / "translations" / "en.json").read_text(encoding="utf-8"))
-    de = json.loads((base / "translations" / "de.json").read_text(encoding="utf-8"))
-
-    for lang in (en, de):
+    for path in (base / "translations").glob("*.json"):
+        lang = json.loads(path.read_text(encoding="utf-8"))
         assert "config" in lang
         assert "options" in lang
         assert "entity" in lang
         assert lang["config"]["step"]["user"]["data"]["consumer_name"]
         assert lang["config"]["step"]["user"]["data"]["zero_drop_policy"]
         assert lang["config"]["step"]["user"]["data"]["notify_on_lower_non_zero"]
-        assert lang["config"]["step"]["user"]["data"]["copy_source_history_on_create"]
+        assert lang["config"]["step"]["user"]["data"][CONF_MAX_POWER_W]
         assert lang["options"]["step"]["init"]["data"]["source_energy_entity_id"]
         assert lang["options"]["step"]["init"]["data"]["zero_drop_policy"]
         assert lang["options"]["step"]["init"]["data"]["notify_on_lower_non_zero"]
-        assert lang["options"]["step"]["init"]["data"]["copy_source_history_on_create"]
+        assert lang["options"]["step"]["init"]["data"][CONF_MAX_POWER_W]
         assert lang["selector"]["zero_drop_policy"]["options"][
             "ignore_zero_until_non_zero"
         ]
@@ -441,7 +520,11 @@ def test_translation_files_and_runtime_localization_contract() -> None:
         assert lang["entity"]["sensor"]["energy"]["name"]
         assert lang["entity"]["button"]["adopt_current_source_as_baseline"]["name"]
         assert lang["entity"]["button"]["reset_tracker"]["name"]
-        assert lang["entity"]["button"]["import_source_history"]["name"]
+        assert lang["issues"]["source_anomaly"]["description"]
+        for flow in ("config", "options"):
+            assert lang[flow]["error"]["duplicate_source"]
+            assert lang[flow]["error"]["power_requires_energy"]
+            assert lang[flow]["error"]["bridge_source"]
 
 
 @pytest.mark.asyncio

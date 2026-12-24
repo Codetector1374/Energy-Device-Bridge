@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from math import isfinite
 from typing import Any
 from uuid import uuid4
 
@@ -29,13 +31,12 @@ from homeassistant.util.unit_conversion import EnergyConverter, PowerConverter
 from .const import (
     CONF_CONSUMER_NAME,
     CONF_CONSUMER_UUID,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-    CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING,
+    CONF_MAX_POWER_W,
     CONF_NOTIFY_ON_LOWER_NON_ZERO,
     CONF_SOURCE_ENERGY_ENTITY_ID,
     CONF_SOURCE_POWER_ENTITY_ID,
     CONF_ZERO_DROP_POLICY,
-    DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE,
+    DEFAULT_MAX_POWER_W,
     DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
     DEFAULT_ZERO_DROP_POLICY,
     DOMAIN,
@@ -62,42 +63,19 @@ _ALLOWED_POWER_UNITS = {
 }
 
 
-def _selector_schema(defaults: dict[str, Any]) -> vol.Schema:
-    source_power_default = defaults.get(CONF_SOURCE_POWER_ENTITY_ID)
-    power_key: vol.Optional
-    if source_power_default is None:
-        power_key = vol.Optional(CONF_SOURCE_POWER_ENTITY_ID)
-    else:
-        power_key = vol.Optional(
-            CONF_SOURCE_POWER_ENTITY_ID,
-            default=source_power_default,
-        )
+def _combined_schema(defaults: Mapping[str, Any]) -> vol.Schema:
+    """Use suggestions, not defaults, for sources so they can be cleared."""
+    sensor = selector.EntitySelector(
+        selector.EntitySelectorConfig(domain=[SENSOR_DOMAIN])
+    )
     return vol.Schema(
         {
             vol.Required(
                 CONF_CONSUMER_NAME,
                 default=defaults.get(CONF_CONSUMER_NAME, ""),
             ): selector.TextSelector(selector.TextSelectorConfig()),
-            power_key: selector.EntitySelector(
-                selector.EntitySelectorConfig(
-                    domain=[SENSOR_DOMAIN],
-                )
-            ),
-            vol.Required(
-                CONF_SOURCE_ENERGY_ENTITY_ID,
-                default=defaults.get(CONF_SOURCE_ENERGY_ENTITY_ID, ""),
-            ): selector.EntitySelector(
-                selector.EntitySelectorConfig(
-                    domain=[SENSOR_DOMAIN],
-                )
-            ),
-        }
-    )
-
-
-def _options_selector_schema(defaults: dict[str, Any]) -> vol.Schema:
-    return vol.Schema(
-        {
+            vol.Optional(CONF_SOURCE_ENERGY_ENTITY_ID): sensor,
+            vol.Optional(CONF_SOURCE_POWER_ENTITY_ID): sensor,
             vol.Required(
                 CONF_ZERO_DROP_POLICY,
                 default=defaults.get(CONF_ZERO_DROP_POLICY, DEFAULT_ZERO_DROP_POLICY),
@@ -116,31 +94,38 @@ def _options_selector_schema(defaults: dict[str, Any]) -> vol.Schema:
                 ),
             ): selector.BooleanSelector(),
             vol.Required(
-                CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-                default=defaults.get(
-                    CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-                    DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE,
-                ),
-            ): selector.BooleanSelector(),
+                CONF_MAX_POWER_W,
+                default=defaults.get(CONF_MAX_POWER_W, DEFAULT_MAX_POWER_W),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    step="any",
+                    unit_of_measurement=UnitOfPower.WATT,
+                    mode=selector.NumberSelectorMode.BOX,
+                )
+            ),
         }
     )
 
 
-def _combined_schema(defaults: dict[str, Any]) -> vol.Schema:
-    """Merge base entity schema and behavior options schema."""
-    return vol.Schema(
-        {
-            **_selector_schema(defaults).schema,
-            **_options_selector_schema(defaults).schema,
-        }
-    )
+def _options(user_input: dict[str, Any]) -> dict[str, Any]:
+    return {
+        CONF_ZERO_DROP_POLICY: user_input.get(
+            CONF_ZERO_DROP_POLICY, DEFAULT_ZERO_DROP_POLICY
+        ),
+        CONF_NOTIFY_ON_LOWER_NON_ZERO: user_input.get(
+            CONF_NOTIFY_ON_LOWER_NON_ZERO, DEFAULT_NOTIFY_ON_LOWER_NON_ZERO
+        ),
+        CONF_MAX_POWER_W: float(user_input.get(CONF_MAX_POWER_W, DEFAULT_MAX_POWER_W)),
+    }
 
 
 def _parse_numeric_state_value(state_value: str) -> float | None:
     if state_value.lower() in {"none", STATE_UNKNOWN, STATE_UNAVAILABLE}:
         return None
     try:
-        return float(state_value)
+        value = float(state_value)
+        return value if isfinite(value) else None
     except (TypeError, ValueError):
         return None
 
@@ -169,25 +154,6 @@ def _is_power_unit_supported(unit: str | None) -> bool:
     return True
 
 
-def _is_duplicate_pair(
-    current_entries: list[ConfigEntry],
-    source_power_entity_id: str | None,
-    source_energy_entity_id: str,
-    *,
-    skip_entry_id: str | None = None,
-) -> bool:
-    for entry in current_entries:
-        if skip_entry_id and entry.entry_id == skip_entry_id:
-            continue
-        consumer = resolve_consumer_config(entry.data)
-        if (
-            consumer.source_power_entity_id == source_power_entity_id
-            and consumer.source_energy_entity_id == source_energy_entity_id
-        ):
-            return True
-    return False
-
-
 def _validate_entity_kind(entity_id: str) -> bool:
     domain, _, _ = entity_id.partition(".")
     return domain == SENSOR_DOMAIN
@@ -206,41 +172,44 @@ def _validate_user_input(
     errors: dict[str, str] = {}
     entity_registry = er.async_get(hass)
     consumer_name = str(user_input[CONF_CONSUMER_NAME]).strip()
-    source_power_entity_id: str | None = user_input.get(CONF_SOURCE_POWER_ENTITY_ID)
-    if source_power_entity_id == "":
-        source_power_entity_id = None
-    source_energy_entity_id = user_input[CONF_SOURCE_ENERGY_ENTITY_ID]
+    source_power_entity_id = user_input.get(CONF_SOURCE_POWER_ENTITY_ID) or None
+    source_energy_entity_id = user_input.get(CONF_SOURCE_ENERGY_ENTITY_ID) or None
+    try:
+        max_power = float(user_input.get(CONF_MAX_POWER_W, DEFAULT_MAX_POWER_W))
+    except (TypeError, ValueError, OverflowError):
+        _set_error(CONF_MAX_POWER_W, "invalid_max_power")
+    else:
+        if not isfinite(max_power) or max_power < 0:
+            _set_error(CONF_MAX_POWER_W, "invalid_max_power")
 
     if not consumer_name:
         _set_error(CONF_CONSUMER_NAME, "name_required")
-
+    if source_power_entity_id and not source_energy_entity_id:
+        _set_error(CONF_SOURCE_POWER_ENTITY_ID, "power_requires_energy")
     if source_power_entity_id and source_power_entity_id == source_energy_entity_id:
         _set_error("base", "same_entity_pair")
 
-    if _is_duplicate_pair(
-        current_entries,
-        source_power_entity_id,
-        source_energy_entity_id,
-        skip_entry_id=skip_entry_id,
-    ):
-        _set_error("base", "duplicate_pair")
-
-    entities_to_validate = [
+    assigned = {
+        entry.data.get(field)
+        for entry in current_entries
+        if entry.entry_id != skip_entry_id
+        for field in (CONF_SOURCE_ENERGY_ENTITY_ID, CONF_SOURCE_POWER_ENTITY_ID)
+    }
+    for field, entity_id in (
         (CONF_SOURCE_ENERGY_ENTITY_ID, source_energy_entity_id),
-    ]
-    if source_power_entity_id:
-        entities_to_validate.append(
-            (CONF_SOURCE_POWER_ENTITY_ID, source_power_entity_id)
-        )
-
-    for field, entity_id in entities_to_validate:
+        (CONF_SOURCE_POWER_ENTITY_ID, source_power_entity_id),
+    ):
+        if not entity_id:
+            continue
         if not _validate_entity_kind(entity_id):
             _set_error(field, "must_be_sensor")
             continue
-        if (
-            not entity_registry.async_is_registered(entity_id)
-            and hass.states.get(entity_id) is None
-        ):
+        registered = entity_registry.async_get(entity_id)
+        if registered and registered.platform == DOMAIN:
+            _set_error(field, "bridge_source")
+        elif entity_id in assigned:
+            _set_error(field, "duplicate_source")
+        elif registered is None and hass.states.get(entity_id) is None:
             _set_error(field, "entity_not_found")
 
     if source_power_entity_id:
@@ -256,7 +225,9 @@ def _validate_user_input(
             elif power_unit and not _is_power_unit_supported(power_unit):
                 _set_error(CONF_SOURCE_POWER_ENTITY_ID, "invalid_power_unit")
 
-    energy_state = hass.states.get(source_energy_entity_id)
+    energy_state = (
+        hass.states.get(source_energy_entity_id) if source_energy_entity_id else None
+    )
     if energy_state is not None:
         energy_numeric = _parse_numeric_state_value(energy_state.state)
         energy_unit = energy_state.attributes.get("unit_of_measurement")
@@ -318,21 +289,6 @@ class EnergyDeviceBridgeConfigFlow(ConfigFlow, domain=DOMAIN):
                 consumer_uuid = str(uuid4())
                 await self.async_set_unique_id(consumer_uuid)
                 self._abort_if_unique_id_configured()
-                selected_zero_drop_policy = user_input.get(
-                    CONF_ZERO_DROP_POLICY, DEFAULT_ZERO_DROP_POLICY
-                )
-                selected_notify_on_lower_non_zero = bool(
-                    user_input.get(
-                        CONF_NOTIFY_ON_LOWER_NON_ZERO,
-                        DEFAULT_NOTIFY_ON_LOWER_NON_ZERO,
-                    )
-                )
-                selected_copy_source_history_on_create = bool(
-                    user_input.get(
-                        CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-                        DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE,
-                    )
-                )
                 data = {
                     CONF_CONSUMER_UUID: consumer_uuid,
                     **result.validated_data,
@@ -340,22 +296,15 @@ class EnergyDeviceBridgeConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(
                     title=result.validated_data[CONF_CONSUMER_NAME],
                     data=data,
-                    options={
-                        CONF_ZERO_DROP_POLICY: selected_zero_drop_policy,
-                        CONF_NOTIFY_ON_LOWER_NON_ZERO: selected_notify_on_lower_non_zero,
-                        CONF_COPY_SOURCE_HISTORY_ON_CREATE: (
-                            selected_copy_source_history_on_create
-                        ),
-                        CONF_COPY_SOURCE_HISTORY_ON_CREATE_PENDING: (
-                            selected_copy_source_history_on_create
-                        ),
-                    },
+                    options=_options(user_input),
                 )
             errors = result.errors
 
         return self.async_show_form(
             step_id="user",
-            data_schema=_combined_schema(user_input or {}),
+            data_schema=self.add_suggested_values_to_schema(
+                _combined_schema(user_input or {}), user_input
+            ),
             errors=errors,
         )
 
@@ -369,18 +318,6 @@ class EnergyDeviceBridgeOptionsFlow(OptionsFlowWithConfigEntry):
         """Update the config entry through the options flow."""
         config_entry = self.config_entry
         defaults = resolve_consumer_config(config_entry.data)
-        option_defaults = {
-            CONF_ZERO_DROP_POLICY: config_entry.options.get(
-                CONF_ZERO_DROP_POLICY, DEFAULT_ZERO_DROP_POLICY
-            ),
-            CONF_NOTIFY_ON_LOWER_NON_ZERO: config_entry.options.get(
-                CONF_NOTIFY_ON_LOWER_NON_ZERO, DEFAULT_NOTIFY_ON_LOWER_NON_ZERO
-            ),
-            CONF_COPY_SOURCE_HISTORY_ON_CREATE: config_entry.options.get(
-                CONF_COPY_SOURCE_HISTORY_ON_CREATE,
-                DEFAULT_COPY_SOURCE_HISTORY_ON_CREATE,
-            ),
-        }
         errors: dict[str, str] = {}
 
         if user_input is not None:
@@ -391,21 +328,7 @@ class EnergyDeviceBridgeOptionsFlow(OptionsFlowWithConfigEntry):
                 skip_entry_id=config_entry.entry_id,
             )
             if not result.errors and result.validated_data:
-                selected_zero_drop_policy = user_input[CONF_ZERO_DROP_POLICY]
-                selected_notify_on_lower_non_zero = bool(
-                    user_input[CONF_NOTIFY_ON_LOWER_NON_ZERO]
-                )
-                selected_copy_source_history_on_create = bool(
-                    user_input[CONF_COPY_SOURCE_HISTORY_ON_CREATE]
-                )
-                updated_options = {
-                    **config_entry.options,
-                    CONF_ZERO_DROP_POLICY: selected_zero_drop_policy,
-                    CONF_NOTIFY_ON_LOWER_NON_ZERO: selected_notify_on_lower_non_zero,
-                    CONF_COPY_SOURCE_HISTORY_ON_CREATE: (
-                        selected_copy_source_history_on_create
-                    ),
-                }
+                updated_options = _options(user_input)
                 self.hass.config_entries.async_update_entry(
                     config_entry,
                     title=result.validated_data[CONF_CONSUMER_NAME],
@@ -425,12 +348,12 @@ class EnergyDeviceBridgeOptionsFlow(OptionsFlowWithConfigEntry):
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                _combined_schema({}),
-                {
+                _combined_schema(user_input or config_entry.options),
+                user_input
+                or {
                     CONF_CONSUMER_NAME: defaults.consumer_name,
                     CONF_SOURCE_POWER_ENTITY_ID: defaults.source_power_entity_id,
                     CONF_SOURCE_ENERGY_ENTITY_ID: defaults.source_energy_entity_id,
-                    **option_defaults,
                 },
             ),
             errors=errors,

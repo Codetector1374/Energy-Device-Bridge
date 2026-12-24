@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "Nom du consommateur",
           "source_power_entity_id": "Capteur de puissance source (facultatif)",
-          "source_energy_entity_id": "Capteur d'énergie source",
+          "source_energy_entity_id": "Capteur d’énergie source (facultatif)",
           "zero_drop_policy": "Gestion des retours à zéro de la source",
           "notify_on_lower_non_zero": "Créer une notification persistante pour les valeurs source non nulles plus faibles",
-          "copy_source_history_on_create": "Copier/importer l'historique source disponible dans les statistiques du bridge après la création de ce bridge"
+          "max_power_w": "Puissance maximale (0 désactive la limite)"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "Cette paire de sources puissance/énergie est déjà utilisée.",
       "entity_not_found": "L'entité sélectionnée est introuvable.",
       "must_be_sensor": "L'entité sélectionnée doit être un capteur.",
       "name_required": "Veuillez fournir un nom.",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "La source d'énergie doit avoir des valeurs numériques.",
       "invalid_power_unit": "L'unité de la source de puissance doit être W ou kW.",
       "invalid_energy_unit": "L'unité de la source d'énergie doit être Wh ou kWh.",
-      "invalid_energy_state_class": "La source d'énergie doit utiliser une classe d'état total ou total_increasing."
+      "invalid_energy_state_class": "La source d'énergie doit utiliser une classe d'état total ou total_increasing.",
+      "duplicate_source": "Un autre consommateur utilise déjà ce capteur.",
+      "power_requires_energy": "Sélectionnez d’abord un capteur d’énergie.",
+      "bridge_source": "Les capteurs Energy Device Bridge ne peuvent pas servir de sources.",
+      "invalid_max_power": "Saisissez un nombre fini de watts supérieur ou égal à zéro."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Configurer le consommateur virtuel",
-        "description": "Met à jour ce consommateur Energy Device Bridge depuis le menu de configuration.",
+        "description": "Effacez les deux capteurs pour dissocier la source sans perdre le total.",
         "data": {
           "consumer_name": "Nom du consommateur",
           "source_power_entity_id": "Capteur de puissance source (facultatif)",
-          "source_energy_entity_id": "Capteur d'énergie source",
+          "source_energy_entity_id": "Capteur d’énergie source (facultatif)",
           "zero_drop_policy": "Gestion des retours à zéro de la source",
           "notify_on_lower_non_zero": "Créer une notification persistante pour les valeurs source non nulles plus faibles",
-          "copy_source_history_on_create": "Copier/importer l'historique source disponible dans les statistiques du bridge après la création de ce bridge"
+          "max_power_w": "Puissance maximale (0 désactive la limite)"
         }
       }
     },
     "error": {
-      "duplicate_pair": "Cette paire de sources puissance/énergie est déjà utilisée.",
       "entity_not_found": "L'entité sélectionnée est introuvable.",
       "must_be_sensor": "L'entité sélectionnée doit être un capteur.",
       "name_required": "Veuillez fournir un nom.",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "La source d'énergie doit avoir des valeurs numériques.",
       "invalid_power_unit": "L'unité de la source de puissance doit être W ou kW.",
       "invalid_energy_unit": "L'unité de la source d'énergie doit être Wh ou kWh.",
-      "invalid_energy_state_class": "La source d'énergie doit utiliser une classe d'état total ou total_increasing."
+      "invalid_energy_state_class": "La source d'énergie doit utiliser une classe d'état total ou total_increasing.",
+      "duplicate_source": "Un autre consommateur utilise déjà ce capteur.",
+      "power_requires_energy": "Sélectionnez d’abord un capteur d’énergie.",
+      "bridge_source": "Les capteurs Energy Device Bridge ne peuvent pas servir de sources.",
+      "invalid_max_power": "Saisissez un nombre fini de watts supérieur ou égal à zéro."
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "Réinitialiser le suivi"
-      },
-      "import_source_history": {
-        "name": "Importer l'historique source"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "La classe d'état de la source d'énergie est invalide",
       "description": "La state_class de la source d'énergie `{state_class}` est invalide. Utilisez `total` ou `total_increasing`."
+    },
+    "source_anomaly": {
+      "title": "Relevé d’énergie inattendu",
+      "description": "Vérifiez le capteur source et la puissance maximale. Si nécessaire, adoptez la valeur actuelle comme référence pour conserver le total."
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "Un import d'historique source est déjà en cours pour ce bridge."
-    },
-    "service_entry_not_found": {
-      "message": "L'entrée Energy Device Bridge `{entry_id}` est introuvable."
-    },
     "service_entry_not_loaded": {
       "message": "L'entrée Energy Device Bridge sélectionnée n'est pas chargée."
     },
@@ -145,16 +145,6 @@
         "value_kwh": {
           "name": "Total virtuel (kWh)",
           "description": "Nouvelle valeur du total virtuel en kWh."
-        }
-      }
-    },
-    "import_source_history": {
-      "name": "Importer l'historique source",
-      "description": "Rejoue l'historique source disponible via la logique du bridge et importe les statistiques historiques du bridge pour une instance de bridge.",
-      "fields": {
-        "config_entry_id": {
-          "name": "ID de l'entrée de configuration",
-          "description": "ID de l'entrée de configuration cible d'Energy Device Bridge."
         }
       }
     }

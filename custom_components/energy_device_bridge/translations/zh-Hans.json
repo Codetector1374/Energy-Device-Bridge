@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "设备名称",
           "source_power_entity_id": "源功率传感器（可选）",
-          "source_energy_entity_id": "源能量传感器",
+          "source_energy_entity_id": "源电能传感器（可选）",
           "zero_drop_policy": "源值归零处理策略",
           "notify_on_lower_non_zero": "当源值变为更低的非零值时创建持久通知",
-          "copy_source_history_on_create": "创建此 bridge 后，将可用源历史复制/导入到 bridge 统计信息中"
+          "max_power_w": "最大功率（0 表示不限制）"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "该功率/能量源组合已被使用。",
       "entity_not_found": "所选实体不存在。",
       "must_be_sensor": "所选实体必须是传感器。",
       "name_required": "请提供名称。",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "能量源必须为数值。",
       "invalid_power_unit": "功率源单位必须为 W 或 kW。",
       "invalid_energy_unit": "能量源单位必须为 Wh 或 kWh。",
-      "invalid_energy_state_class": "能量源应使用 total 或 total_increasing 的 state_class。"
+      "invalid_energy_state_class": "能量源应使用 total 或 total_increasing 的 state_class。",
+      "duplicate_source": "其他用电设备已使用此传感器。",
+      "power_requires_energy": "请先选择电能传感器。",
+      "bridge_source": "不能使用 Energy Device Bridge 传感器作为源。",
+      "invalid_max_power": "请输入大于或等于零的有限瓦数。"
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "配置虚拟用电设备",
-        "description": "在配置菜单中更新此 Energy Device Bridge 用电设备。",
+        "description": "清空两个传感器字段即可解绑源并保留累计值。",
         "data": {
           "consumer_name": "设备名称",
           "source_power_entity_id": "源功率传感器（可选）",
-          "source_energy_entity_id": "源能量传感器",
+          "source_energy_entity_id": "源电能传感器（可选）",
           "zero_drop_policy": "源值归零处理策略",
           "notify_on_lower_non_zero": "当源值变为更低的非零值时创建持久通知",
-          "copy_source_history_on_create": "创建此 bridge 后，将可用源历史复制/导入到 bridge 统计信息中"
+          "max_power_w": "最大功率（0 表示不限制）"
         }
       }
     },
     "error": {
-      "duplicate_pair": "该功率/能量源组合已被使用。",
       "entity_not_found": "所选实体不存在。",
       "must_be_sensor": "所选实体必须是传感器。",
       "name_required": "请提供名称。",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "能量源必须为数值。",
       "invalid_power_unit": "功率源单位必须为 W 或 kW。",
       "invalid_energy_unit": "能量源单位必须为 Wh 或 kWh。",
-      "invalid_energy_state_class": "能量源应使用 total 或 total_increasing 的 state_class。"
+      "invalid_energy_state_class": "能量源应使用 total 或 total_increasing 的 state_class。",
+      "duplicate_source": "其他用电设备已使用此传感器。",
+      "power_requires_energy": "请先选择电能传感器。",
+      "bridge_source": "不能使用 Energy Device Bridge 传感器作为源。",
+      "invalid_max_power": "请输入大于或等于零的有限瓦数。"
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "重置追踪器"
-      },
-      "import_source_history": {
-        "name": "导入源历史"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "源能量 state class 无效",
       "description": "源能量的 state_class `{state_class}` 无效。请使用 `total` 或 `total_increasing`。"
+    },
+    "source_anomaly": {
+      "title": "电能读数异常",
+      "description": "请检查源传感器和最大功率设置。如有必要，可将当前读数设为基准以保留累计值。"
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "此 bridge 的源历史导入已在进行中。"
-    },
-    "service_entry_not_found": {
-      "message": "未找到 Energy Device Bridge 条目 `{entry_id}`。"
-    },
     "service_entry_not_loaded": {
       "message": "所选 Energy Device Bridge 条目尚未加载。"
     },
@@ -145,16 +145,6 @@
         "value_kwh": {
           "name": "虚拟总量（kWh）",
           "description": "新的虚拟总量值（kWh）。"
-        }
-      }
-    },
-    "import_source_history": {
-      "name": "导入源历史",
-      "description": "通过 bridge 逻辑重放可用源历史，并为单个 bridge 实例导入历史 bridge 统计信息。",
-      "fields": {
-        "config_entry_id": {
-          "name": "配置条目 ID",
-          "description": "目标 Energy Device Bridge 配置条目 ID。"
         }
       }
     }

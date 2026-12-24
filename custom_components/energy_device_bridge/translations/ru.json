@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "Название потребителя",
           "source_power_entity_id": "Исходный датчик мощности (необязательно)",
-          "source_energy_entity_id": "Исходный датчик энергии",
+          "source_energy_entity_id": "Исходный датчик энергии (необязательно)",
           "zero_drop_policy": "Обработка падения источника до нуля",
           "notify_on_lower_non_zero": "Создавать постоянное уведомление для меньших ненулевых значений источника",
-          "copy_source_history_on_create": "Копировать/импортировать доступную историю источника в статистику bridge после создания этого bridge"
+          "max_power_w": "Максимальная мощность (0 отключает ограничение)"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "Эта пара источников мощности/энергии уже используется.",
       "entity_not_found": "Выбранная сущность не существует.",
       "must_be_sensor": "Выбранная сущность должна быть датчиком.",
       "name_required": "Укажите имя.",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "Источник энергии должен иметь числовые значения.",
       "invalid_power_unit": "Единица измерения источника мощности должна быть W или kW.",
       "invalid_energy_unit": "Единица измерения источника энергии должна быть Wh или kWh.",
-      "invalid_energy_state_class": "Источник энергии должен использовать state_class total или total_increasing."
+      "invalid_energy_state_class": "Источник энергии должен использовать state_class total или total_increasing.",
+      "duplicate_source": "Этот датчик уже используется другим потребителем.",
+      "power_requires_energy": "Сначала выберите датчик энергии.",
+      "bridge_source": "Датчики Energy Device Bridge не могут быть источниками.",
+      "invalid_max_power": "Введите конечное неотрицательное число ватт."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Настроить виртуального потребителя",
-        "description": "Обновите этого потребителя Energy Device Bridge через меню конфигурации.",
+        "description": "Очистите оба поля датчиков, чтобы отключить источник без потери итога.",
         "data": {
           "consumer_name": "Название потребителя",
           "source_power_entity_id": "Исходный датчик мощности (необязательно)",
-          "source_energy_entity_id": "Исходный датчик энергии",
+          "source_energy_entity_id": "Исходный датчик энергии (необязательно)",
           "zero_drop_policy": "Обработка падения источника до нуля",
           "notify_on_lower_non_zero": "Создавать постоянное уведомление для меньших ненулевых значений источника",
-          "copy_source_history_on_create": "Копировать/импортировать доступную историю источника в статистику bridge после создания этого bridge"
+          "max_power_w": "Максимальная мощность (0 отключает ограничение)"
         }
       }
     },
     "error": {
-      "duplicate_pair": "Эта пара источников мощности/энергии уже используется.",
       "entity_not_found": "Выбранная сущность не существует.",
       "must_be_sensor": "Выбранная сущность должна быть датчиком.",
       "name_required": "Укажите имя.",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "Источник энергии должен иметь числовые значения.",
       "invalid_power_unit": "Единица измерения источника мощности должна быть W или kW.",
       "invalid_energy_unit": "Единица измерения источника энергии должна быть Wh или kWh.",
-      "invalid_energy_state_class": "Источник энергии должен использовать state_class total или total_increasing."
+      "invalid_energy_state_class": "Источник энергии должен использовать state_class total или total_increasing.",
+      "duplicate_source": "Этот датчик уже используется другим потребителем.",
+      "power_requires_energy": "Сначала выберите датчик энергии.",
+      "bridge_source": "Датчики Energy Device Bridge не могут быть источниками.",
+      "invalid_max_power": "Введите конечное неотрицательное число ватт."
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "Сбросить трекер"
-      },
-      "import_source_history": {
-        "name": "Импортировать историю источника"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "Некорректный класс состояния источника энергии",
       "description": "State_class источника энергии `{state_class}` некорректен. Используйте `total` или `total_increasing`."
+    },
+    "source_anomaly": {
+      "title": "Неожиданное показание энергии",
+      "description": "Проверьте исходный датчик и максимальную мощность. При необходимости примите текущее показание за базовое, чтобы сохранить итог."
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "Импорт истории источника уже выполняется для этого bridge."
-    },
-    "service_entry_not_found": {
-      "message": "Запись Energy Device Bridge `{entry_id}` не найдена."
-    },
     "service_entry_not_loaded": {
       "message": "Выбранная запись Energy Device Bridge не загружена."
     },
@@ -145,16 +145,6 @@
         "value_kwh": {
           "name": "Виртуальный итог (кВт⋅ч)",
           "description": "Новое значение виртуального итога в кВт⋅ч."
-        }
-      }
-    },
-    "import_source_history": {
-      "name": "Импортировать историю источника",
-      "description": "Прогоняет доступную историю источника через логику bridge и импортирует историческую статистику bridge для одного экземпляра bridge.",
-      "fields": {
-        "config_entry_id": {
-          "name": "ID записи конфигурации",
-          "description": "Целевой ID записи конфигурации Energy Device Bridge."
         }
       }
     }

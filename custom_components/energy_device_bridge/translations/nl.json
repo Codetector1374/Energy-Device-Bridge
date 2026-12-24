@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "Naam van de verbruiker",
           "source_power_entity_id": "Bronvermogenssensor (optioneel)",
-          "source_energy_entity_id": "Bronenergiesensor",
+          "source_energy_entity_id": "Energiebronsensor (optioneel)",
           "zero_drop_policy": "Afhandeling van nulval van de bron",
           "notify_on_lower_non_zero": "Maak een permanente melding voor lagere niet-nul bronwaarden",
-          "copy_source_history_on_create": "Kopieer/importeer beschikbare brongeschiedenis in bridge-statistieken na het maken van deze bridge"
+          "max_power_w": "Maximaal vermogen (0 schakelt de limiet uit)"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "Dit bronpaar vermogen/energie wordt al gebruikt.",
       "entity_not_found": "De geselecteerde entiteit bestaat niet.",
       "must_be_sensor": "De geselecteerde entiteit moet een sensor zijn.",
       "name_required": "Geef een naam op.",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "De energiebron moet numerieke waarden hebben.",
       "invalid_power_unit": "De eenheid van de vermogensbron moet W of kW zijn.",
       "invalid_energy_unit": "De eenheid van de energiebron moet Wh of kWh zijn.",
-      "invalid_energy_state_class": "De energiebron moet de state_class total of total_increasing gebruiken."
+      "invalid_energy_state_class": "De energiebron moet de state_class total of total_increasing gebruiken.",
+      "duplicate_source": "Een andere verbruiker gebruikt deze sensor al.",
+      "power_requires_energy": "Selecteer eerst een energiesensor.",
+      "bridge_source": "Sensoren van Energy Device Bridge kunnen geen bron zijn.",
+      "invalid_max_power": "Voer een eindig aantal watt in van nul of meer."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Virtuele verbruiker configureren",
-        "description": "Werk deze Energy Device Bridge-verbruiker bij via het configuratiemenu.",
+        "description": "Wis beide sensoren om de bron los te koppelen zonder het totaal te verliezen.",
         "data": {
           "consumer_name": "Naam van de verbruiker",
           "source_power_entity_id": "Bronvermogenssensor (optioneel)",
-          "source_energy_entity_id": "Bronenergiesensor",
+          "source_energy_entity_id": "Energiebronsensor (optioneel)",
           "zero_drop_policy": "Afhandeling van nulval van de bron",
           "notify_on_lower_non_zero": "Maak een permanente melding voor lagere niet-nul bronwaarden",
-          "copy_source_history_on_create": "Kopieer/importeer beschikbare brongeschiedenis in bridge-statistieken na het maken van deze bridge"
+          "max_power_w": "Maximaal vermogen (0 schakelt de limiet uit)"
         }
       }
     },
     "error": {
-      "duplicate_pair": "Dit bronpaar vermogen/energie wordt al gebruikt.",
       "entity_not_found": "De geselecteerde entiteit bestaat niet.",
       "must_be_sensor": "De geselecteerde entiteit moet een sensor zijn.",
       "name_required": "Geef een naam op.",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "De energiebron moet numerieke waarden hebben.",
       "invalid_power_unit": "De eenheid van de vermogensbron moet W of kW zijn.",
       "invalid_energy_unit": "De eenheid van de energiebron moet Wh of kWh zijn.",
-      "invalid_energy_state_class": "De energiebron moet de state_class total of total_increasing gebruiken."
+      "invalid_energy_state_class": "De energiebron moet de state_class total of total_increasing gebruiken.",
+      "duplicate_source": "Een andere verbruiker gebruikt deze sensor al.",
+      "power_requires_energy": "Selecteer eerst een energiesensor.",
+      "bridge_source": "Sensoren van Energy Device Bridge kunnen geen bron zijn.",
+      "invalid_max_power": "Voer een eindig aantal watt in van nul of meer."
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "Tracker resetten"
-      },
-      "import_source_history": {
-        "name": "Brongeschiedenis importeren"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "State class van energiebron is ongeldig",
       "description": "De state_class van energiebron `{state_class}` is ongeldig. Gebruik `total` of `total_increasing`."
+    },
+    "source_anomaly": {
+      "title": "Onverwachte energiemeting",
+      "description": "Controleer de bronsensor en het maximale vermogen. Gebruik zo nodig de huidige meting als basis om het totaal te behouden."
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "Er loopt al een import van brongeschiedenis voor deze bridge."
-    },
-    "service_entry_not_found": {
-      "message": "Energy Device Bridge-item `{entry_id}` is niet gevonden."
-    },
     "service_entry_not_loaded": {
       "message": "Het geselecteerde Energy Device Bridge-item is niet geladen."
     },
@@ -145,16 +145,6 @@
         "value_kwh": {
           "name": "Virtueel totaal (kWh)",
           "description": "Nieuwe waarde van het virtuele totaal in kWh."
-        }
-      }
-    },
-    "import_source_history": {
-      "name": "Brongeschiedenis importeren",
-      "description": "Speel beschikbare brongeschiedenis af via bridge-logica en importeer historische bridge-statistieken voor een bridge-instantie.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Configuratie-item-ID",
-          "description": "Doelconfiguratie-item-ID van Energy Device Bridge."
         }
       }
     }

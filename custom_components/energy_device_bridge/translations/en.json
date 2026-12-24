@@ -7,16 +7,14 @@
         "data": {
           "consumer_name": "Consumer name",
           "source_power_entity_id": "Source power sensor (optional)",
-          "source_energy_entity_id": "Source energy sensor",
+          "source_energy_entity_id": "Source energy sensor (optional)",
           "zero_drop_policy": "Source zero-drop handling",
           "notify_on_lower_non_zero": "Create persistent notification for lower non-zero source values",
-          "copy_source_history_on_create": "Copy/import available source history into bridge statistics after creating this bridge"
+          "max_power_w": "Maximum power (0 disables the limit)"
         }
       }
-      
     },
     "error": {
-      "duplicate_pair": "This source power/energy pair is already used.",
       "entity_not_found": "The selected entity does not exist.",
       "must_be_sensor": "The selected entity must be a sensor.",
       "name_required": "Please provide a name.",
@@ -25,26 +23,29 @@
       "energy_not_numeric": "Energy source must have numeric values.",
       "invalid_power_unit": "Power source unit must be W or kW.",
       "invalid_energy_unit": "Energy source unit must be Wh or kWh.",
-      "invalid_energy_state_class": "Energy source should use total or total_increasing state class."
+      "invalid_energy_state_class": "Energy source should use total or total_increasing state class.",
+      "duplicate_source": "Another consumer already uses this sensor.",
+      "power_requires_energy": "Select an energy sensor before adding a power sensor.",
+      "bridge_source": "Energy Device Bridge sensors cannot be sources.",
+      "invalid_max_power": "Enter a finite number of watts, zero or greater."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Configure virtual consumer",
-        "description": "Update this Energy Device Bridge consumer from the configuration menu.",
+        "description": "Clear both sensors to detach the source without losing the total.",
         "data": {
           "consumer_name": "Consumer name",
           "source_power_entity_id": "Source power sensor (optional)",
-          "source_energy_entity_id": "Source energy sensor",
+          "source_energy_entity_id": "Source energy sensor (optional)",
           "zero_drop_policy": "Source zero-drop handling",
           "notify_on_lower_non_zero": "Create persistent notification for lower non-zero source values",
-          "copy_source_history_on_create": "Copy/import available source history into bridge statistics after creating this bridge"
+          "max_power_w": "Maximum power (0 disables the limit)"
         }
       }
     },
     "error": {
-      "duplicate_pair": "This source power/energy pair is already used.",
       "entity_not_found": "The selected entity does not exist.",
       "must_be_sensor": "The selected entity must be a sensor.",
       "name_required": "Please provide a name.",
@@ -53,7 +54,11 @@
       "energy_not_numeric": "Energy source must have numeric values.",
       "invalid_power_unit": "Power source unit must be W or kW.",
       "invalid_energy_unit": "Energy source unit must be Wh or kWh.",
-      "invalid_energy_state_class": "Energy source should use total or total_increasing state class."
+      "invalid_energy_state_class": "Energy source should use total or total_increasing state class.",
+      "duplicate_source": "Another consumer already uses this sensor.",
+      "power_requires_energy": "Select an energy sensor before adding a power sensor.",
+      "bridge_source": "Energy Device Bridge sensors cannot be sources.",
+      "invalid_max_power": "Enter a finite number of watts, zero or greater."
     }
   },
   "selector": {
@@ -71,9 +76,6 @@
       },
       "reset_tracker": {
         "name": "Reset tracker"
-      },
-      "import_source_history": {
-        "name": "Import source history"
       }
     },
     "sensor": {
@@ -101,15 +103,13 @@
     "energy_state_class_invalid": {
       "title": "Energy source state class is invalid",
       "description": "Energy source state_class `{state_class}` is invalid. Use `total` or `total_increasing`."
+    },
+    "source_anomaly": {
+      "title": "Unexpected energy reading",
+      "description": "Check the source sensor and maximum power setting. If necessary, adopt the current reading as the baseline to keep the accumulated total."
     }
   },
   "exceptions": {
-    "history_import_in_progress": {
-      "message": "A source history import is already running for this bridge."
-    },
-    "service_entry_not_found": {
-      "message": "Energy Device Bridge entry `{entry_id}` was not found."
-    },
     "service_entry_not_loaded": {
       "message": "The selected Energy Device Bridge entry is not loaded."
     },
@@ -147,20 +147,6 @@
           "description": "New virtual total value in kWh."
         }
       }
-    },
-    "import_source_history": {
-      "name": "Import source history",
-      "description": "Replay available source history through bridge logic and import historical bridge statistics for one bridge instance.",
-      "fields": {
-        "config_entry_id": {
-          "name": "Config entry ID",
-          "description": "Target Energy Device Bridge config entry ID."
-        }
-      }
-    },
-    "cleanup_recorder_data": {
-      "name": "Cleanup recorder data",
-      "description": "Purge recorder history/events and clear statistics for selected entities."
     }
   }
 }

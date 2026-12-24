@@ -1,17 +1,14 @@
 {
   "domain": "energy_device_bridge",
   "name": "Energy Device Bridge",
-  "after_dependencies": [
-    "recorder"
-  ],
   "codeowners": [
-    "@Hellsing"
+    "@Codetector1374"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/Hellsing/energy-device-bridge#readme",
+  "documentation": "https://github.com/Codetector1374/Energy-Device-Bridge#readme",
   "integration_type": "device",
   "iot_class": "calculated",
-  "issue_tracker": "https://github.com/Hellsing/energy-device-bridge/issues",
+  "issue_tracker": "https://github.com/Codetector1374/Energy-Device-Bridge/issues",
   "requirements": [],
-  "version": "1.0.7"
+  "version": "1.1.0"
 }
